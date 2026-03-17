@@ -1,0 +1,28 @@
+{
+  "name": "two_shelves_5apart",
+  "floor_width": 20.0,
+  "floor_height": 10.0,
+  "entities": [
+    {"name": "shelf_a", "type": "shelf", "position": [5.0, 5.0], "capacity": 20},
+    {"name": "shelf_b", "type": "shelf", "position": [10.0, 5.0], "capacity": 0}
+  ],
+  "robots": [
+    {
+      "name": "robot_1",
+      "speed": 1.0,
+      "pick_time": 2.0,
+      "place_time": 2.0,
+      "start_position": [5.0, 5.0]
+    }
+  ],
+  "tasks": [
+    {
+      "type": "move_components",
+      "source": "shelf_a",
+      "destination": "shelf_b",
+      "count": 20,
+      "robot": "robot_1"
+    }
+  ],
+  "seed": 42
+}
