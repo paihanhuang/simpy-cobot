@@ -15,16 +15,72 @@ def distance(a: Position, b: Position) -> float:
     return math.hypot(b[0] - a[0], b[1] - a[1])
 
 
+def _aabb_reach(width: float, height: float, dx: float, dy: float) -> float:
+    """AABB support function: half-extent projected onto direction (dx, dy) unit vector."""
+    return abs(dx) * width / 2 + abs(dy) * height / 2
+
+
+def effective_distance(
+    from_pos: Position,
+    to_pos: Position,
+    to_entity: Entity,
+    robot: RobotConfig,
+    from_entity: Entity | None = None,
+) -> float:
+    """Travel distance accounting for physical dimensions.
+
+    Subtracts entity and robot extents along the travel direction so the robot
+    docks at the entity edge rather than traveling to center.
+
+    from_entity=None means departing from free space (only subtract dest side).
+    """
+    cd = distance(from_pos, to_pos)
+    if cd == 0:
+        return 0.0
+
+    dx = (to_pos[0] - from_pos[0]) / cd
+    dy = (to_pos[1] - from_pos[1]) / cd
+
+    to_reach = _aabb_reach(to_entity.width, to_entity.height, dx, dy)
+    robot_reach = _aabb_reach(robot.width, robot.height, dx, dy)
+
+    if from_entity is not None:
+        from_reach = _aabb_reach(from_entity.width, from_entity.height, dx, dy)
+        gap = cd - from_reach - robot_reach - to_reach - robot_reach
+    else:
+        # Free space: robot center IS at position, only subtract dest side
+        gap = cd - to_reach - robot_reach
+
+    return max(0.0, gap)
+
+
+def _aabb_overlaps(
+    ax: float, ay: float, aw: float, ah: float,
+    bx: float, by: float, bw: float, bh: float,
+) -> bool:
+    """Check if two axis-aligned bounding boxes overlap (exclusive edges)."""
+    return (
+        abs(ax - bx) < (aw / 2 + bw / 2)
+        and abs(ay - by) < (ah / 2 + bh / 2)
+    )
+
+
 @dataclass
 class Entity:
     name: str
     type: str
     position: Position
     capacity: int = 0
+    width: float = 0.0
+    height: float = 0.0
 
     def __post_init__(self) -> None:
         if self.capacity < 0:
             raise ValueError(f"Entity '{self.name}' capacity must be >= 0, got {self.capacity}")
+        if self.width < 0:
+            raise ValueError(f"Entity '{self.name}' width must be >= 0, got {self.width}")
+        if self.height < 0:
+            raise ValueError(f"Entity '{self.name}' height must be >= 0, got {self.height}")
 
 
 @dataclass
@@ -34,6 +90,8 @@ class RobotConfig:
     pick_time: float
     place_time: float
     start_position: Position
+    width: float = 0.0
+    height: float = 0.0
 
     def __post_init__(self) -> None:
         if self.speed <= 0:
@@ -42,6 +100,10 @@ class RobotConfig:
             raise ValueError(f"Robot '{self.name}' pick_time must be >= 0, got {self.pick_time}")
         if self.place_time < 0:
             raise ValueError(f"Robot '{self.name}' place_time must be >= 0, got {self.place_time}")
+        if self.width < 0:
+            raise ValueError(f"Robot '{self.name}' width must be >= 0, got {self.width}")
+        if self.height < 0:
+            raise ValueError(f"Robot '{self.name}' height must be >= 0, got {self.height}")
 
 
 @dataclass
@@ -72,14 +134,54 @@ class ScenarioConfig:
         entity_names = {e.name for e in self.entities}
         robot_names = {r.name for r in self.robots}
 
+        # Entity bbox within floor bounds (inclusive edges)
         for entity in self.entities:
             x, y = entity.position
-            if not (0 <= x <= self.floor_width and 0 <= y <= self.floor_height):
+            hw, hh = entity.width / 2, entity.height / 2
+            if not (hw <= x <= self.floor_width - hw
+                    and hh <= y <= self.floor_height - hh):
                 raise ValueError(
-                    f"Entity '{entity.name}' position ({x}, {y}) "
-                    f"is outside floor bounds ({self.floor_width} x {self.floor_height})"
+                    f"Entity '{entity.name}' bounding box exceeds floor bounds "
+                    f"(pos=({x}, {y}), size=({entity.width}, {entity.height}), "
+                    f"floor={self.floor_width}x{self.floor_height})"
                 )
 
+        # No entity-entity overlap (O(n^2), acceptable at current entity counts)
+        for i, a in enumerate(self.entities):
+            for b in self.entities[i + 1:]:
+                if a.width > 0 and a.height > 0 and b.width > 0 and b.height > 0:
+                    if _aabb_overlaps(
+                        a.position[0], a.position[1], a.width, a.height,
+                        b.position[0], b.position[1], b.width, b.height,
+                    ):
+                        raise ValueError(
+                            f"Entities '{a.name}' and '{b.name}' bounding boxes overlap"
+                        )
+
+        # Robot start bbox within floor and not overlapping any entity
+        for robot in self.robots:
+            rx, ry = robot.start_position
+            rhw, rhh = robot.width / 2, robot.height / 2
+            if not (rhw <= rx <= self.floor_width - rhw
+                    and rhh <= ry <= self.floor_height - rhh):
+                raise ValueError(
+                    f"Robot '{robot.name}' start bounding box exceeds floor bounds "
+                    f"(pos=({rx}, {ry}), size=({robot.width}, {robot.height}))"
+                )
+            if robot.width > 0 and robot.height > 0:
+                for entity in self.entities:
+                    if entity.width > 0 and entity.height > 0:
+                        if _aabb_overlaps(
+                            rx, ry, robot.width, robot.height,
+                            entity.position[0], entity.position[1],
+                            entity.width, entity.height,
+                        ):
+                            raise ValueError(
+                                f"Robot '{robot.name}' start position overlaps "
+                                f"entity '{entity.name}'"
+                            )
+
+        # Task reference validation
         source_demand: dict[str, int] = {}
         for task in self.tasks:
             if task.source not in entity_names:
@@ -118,6 +220,8 @@ def _parse_entity(data: dict[str, Any]) -> Entity:
         type=data["type"],
         position=tuple(data["position"]),
         capacity=data.get("capacity", 0),
+        width=data.get("width", 0.0),
+        height=data.get("height", 0.0),
     )
 
 
@@ -128,6 +232,8 @@ def _parse_robot(data: dict[str, Any]) -> RobotConfig:
         pick_time=data["pick_time"],
         place_time=data["place_time"],
         start_position=tuple(data["start_position"]),
+        width=data.get("width", 0.0),
+        height=data.get("height", 0.0),
     )
 
 

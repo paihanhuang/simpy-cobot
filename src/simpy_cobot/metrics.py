@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .models import EventLog, ScenarioConfig, distance
+from .models import EventLog, ScenarioConfig
 
 
 @dataclass
@@ -32,44 +32,27 @@ def compute_metrics(log: EventLog, config: ScenarioConfig) -> ScenarioMetrics:
         )
 
     robot_cfg = {r.name: r for r in config.robots}
-    entity_pos = {e.name: e.position for e in config.entities}
 
     # Per-robot state accumulators
     travel_time: dict[str, float] = {r.name: 0.0 for r in config.robots}
     pick_time: dict[str, float] = {r.name: 0.0 for r in config.robots}
     place_time: dict[str, float] = {r.name: 0.0 for r in config.robots}
-    dist_traveled: dict[str, float] = {r.name: 0.0 for r in config.robots}
     trip_count: dict[str, int] = {r.name: 0 for r in config.robots}
     components_moved = 0
 
     # Track timestamps for duration computation
     last_depart: dict[str, float] = {}
-    last_pick: dict[str, float] = {}
-    last_place: dict[str, float] = {}
-    last_depart_entity: dict[str, str] = {}
 
     for event in log:
         r = event.robot_name
         if event.event_type == "depart":
             last_depart[r] = event.timestamp
-            last_depart_entity[r] = event.entity_name
         elif event.event_type == "arrive":
             if r in last_depart:
-                dt = event.timestamp - last_depart[r]
-                travel_time[r] += dt
-                if r in last_depart_entity:
-                    src = entity_pos.get(last_depart_entity[r])
-                    dst = entity_pos.get(event.entity_name)
-                    if src and dst:
-                        dist_traveled[r] += distance(src, dst)
+                travel_time[r] += event.timestamp - last_depart[r]
         elif event.event_type == "pick":
-            last_pick[r] = event.timestamp
+            pick_time[r] += robot_cfg[r].pick_time
         elif event.event_type == "place":
-            if r in last_pick:
-                # pick_time = time between pick event and next depart (which is the pick action duration)
-                # But we logged pick at start, depart at start+pick_time
-                # So we'll compute pick_time from robot config directly
-                pick_time[r] += robot_cfg[r].pick_time
             place_time[r] += robot_cfg[r].place_time
             components_moved += 1
             trip_count[r] += 1
@@ -95,7 +78,7 @@ def compute_metrics(log: EventLog, config: ScenarioConfig) -> ScenarioMetrics:
             total_place_time=place_time[r],
             total_idle_time=idle,
             utilization=util,
-            distance_traveled=dist_traveled[r],
+            distance_traveled=travel_time[r] * robot_cfg[r].speed,
             trip_count=trip_count[r],
             avg_trip_time=avg_trip,
         )

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import simpy
 
-from .models import Event, EventLog, ScenarioConfig, distance
+from .models import Entity, Event, EventLog, RobotConfig, ScenarioConfig, effective_distance
 
 log = logging.getLogger(__name__)
 
@@ -18,35 +18,44 @@ class RobotState:
     current_position: tuple[float, float]
 
 
-def _move(env: simpy.Environment, state: RobotState, target: tuple[float, float],
-           speed: float, robot_name: str, entity_name: str, event_log: EventLog):
-    d = distance(state.current_position, target)
-    travel_time = d / speed if d > 0 else 0.0
-    event_log.append(Event(env.now, robot_name, "depart", entity_name))
+def _move(env: simpy.Environment, state: RobotState, target_entity: Entity,
+          robot_config: RobotConfig, robot_name: str, event_log: EventLog,
+          from_entity: Entity | None = None):
+    d = effective_distance(
+        state.current_position, target_entity.position,
+        to_entity=target_entity, robot=robot_config, from_entity=from_entity,
+    )
+    travel_time = d / robot_config.speed if d > 0 else 0.0
+    event_log.append(Event(env.now, robot_name, "depart", target_entity.name))
     if travel_time > 0:
         yield env.timeout(travel_time)
-    state.current_position = target
-    event_log.append(Event(env.now, robot_name, "arrive", entity_name))
+    state.current_position = target_entity.position
+    event_log.append(Event(env.now, robot_name, "arrive", target_entity.name))
 
 
 def task_process(env: simpy.Environment, robot_resource: simpy.Resource,
-                 robot_state: RobotState, speed: float, pick_time: float,
-                 place_time: float, source_name: str, source_pos: tuple[float, float],
-                 dest_name: str, dest_pos: tuple[float, float],
-                 count: int, event_log: EventLog, robot_name: str):
+                 robot_state: RobotState, robot_config: RobotConfig,
+                 source_entity: Entity, dest_entity: Entity,
+                 count: int, event_log: EventLog):
     with robot_resource.request() as req:
         yield req
+        prev_entity: Entity | None = None
         for component_id in range(count):
             # Move to source
-            yield from _move(env, robot_state, source_pos, speed, robot_name, source_name, event_log)
+            yield from _move(env, robot_state, source_entity, robot_config,
+                             robot_config.name, event_log, from_entity=prev_entity)
             # Pick
-            event_log.append(Event(env.now, robot_name, "pick", source_name, component_id))
-            yield env.timeout(pick_time)
+            event_log.append(Event(env.now, robot_config.name, "pick",
+                                   source_entity.name, component_id))
+            yield env.timeout(robot_config.pick_time)
             # Move to destination
-            yield from _move(env, robot_state, dest_pos, speed, robot_name, dest_name, event_log)
+            yield from _move(env, robot_state, dest_entity, robot_config,
+                             robot_config.name, event_log, from_entity=source_entity)
             # Place
-            event_log.append(Event(env.now, robot_name, "place", dest_name, component_id))
-            yield env.timeout(place_time)
+            event_log.append(Event(env.now, robot_config.name, "place",
+                                   dest_entity.name, component_id))
+            yield env.timeout(robot_config.place_time)
+            prev_entity = dest_entity
 
 
 def run_simulation(config: ScenarioConfig) -> EventLog:
@@ -70,16 +79,11 @@ def run_simulation(config: ScenarioConfig) -> EventLog:
             env=env,
             robot_resource=robot_resources[task.robot],
             robot_state=robot_states[task.robot],
-            speed=rc.speed,
-            pick_time=rc.pick_time,
-            place_time=rc.place_time,
-            source_name=source.name,
-            source_pos=source.position,
-            dest_name=dest.name,
-            dest_pos=dest.position,
+            robot_config=rc,
+            source_entity=source,
+            dest_entity=dest,
             count=task.count,
             event_log=event_log,
-            robot_name=rc.name,
         ))
 
     if config.run_duration is not None:

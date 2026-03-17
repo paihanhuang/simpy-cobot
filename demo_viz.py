@@ -29,22 +29,28 @@ def plot_floor_plans(configs, output_path):
         ax.add_patch(plt.Rectangle((0, 0), cfg.floor_width, cfg.floor_height,
                                     fill=False, edgecolor="#cccccc", linewidth=2, linestyle="--"))
 
-        # Entities
+        # Entities (use actual dimensions)
         for entity in cfg.entities:
             x, y = entity.position
+            w = entity.width if entity.width > 0 else 1.6
+            h = entity.height if entity.height > 0 else 1.0
             color = "#4a90d9" if entity.capacity > 0 else "#d94a4a"
-            ax.add_patch(plt.Rectangle((x - 0.8, y - 0.5), 1.6, 1.0,
+            ax.add_patch(plt.Rectangle((x - w/2, y - h/2), w, h,
                                         facecolor=color, edgecolor="black", linewidth=1.5, alpha=0.85))
             ax.text(x, y, entity.name.replace("shelf_", "S-"), ha="center", va="center",
                     fontsize=9, fontweight="bold", color="white")
             label = f"cap={entity.capacity}" if entity.capacity > 0 else "dest"
-            ax.text(x, y - 0.85, label, ha="center", va="top", fontsize=7, color="#555555")
+            ax.text(x, y - h/2 - 0.3, label, ha="center", va="top", fontsize=7, color="#555555")
 
-        # Robot start + path
+        # Robot start (use actual dimensions)
         for robot in cfg.robots:
             rx, ry = robot.start_position
-            ax.plot(rx, ry, "s", color="#2ecc71", markersize=12, markeredgecolor="black", markeredgewidth=1.5)
-            ax.text(rx, ry + 0.7, robot.name, ha="center", va="bottom", fontsize=7,
+            rw = robot.width if robot.width > 0 else 0.6
+            rh = robot.height if robot.height > 0 else 0.6
+            ax.add_patch(plt.Rectangle((rx - rw/2, ry - rh/2), rw, rh,
+                                        facecolor="#2ecc71", edgecolor="black", linewidth=1.5, alpha=0.85))
+            ax.text(rx, ry, "R", ha="center", va="center", fontsize=7, fontweight="bold", color="white")
+            ax.text(rx, ry + rh/2 + 0.3, robot.name, ha="center", va="bottom", fontsize=7,
                     fontweight="bold", color="#2ecc71")
 
         # Draw route arrows

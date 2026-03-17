@@ -97,22 +97,30 @@ def animate_scenario(config_path, speed_multiplier=1.0):
     shelf_count_texts = {}
     for entity in cfg.entities:
         x, y = entity.position
+        w = entity.width if entity.width > 0 else 2.0
+        h = entity.height if entity.height > 0 else 1.2
         color = "#4a90d9" if entity.capacity > 0 else "#d94a4a"
-        rect = plt.Rectangle((x - 1.0, y - 0.6), 2.0, 1.2,
+        rect = plt.Rectangle((x - w/2, y - h/2), w, h,
                                facecolor=color, edgecolor="white", linewidth=1.5, alpha=0.9, zorder=2)
         ax.add_patch(rect)
         shelf_patches[entity.name] = rect
-        ax.text(x, y + 0.9, entity.name, ha="center", va="bottom",
+        ax.text(x, y + h/2 + 0.3, entity.name, ha="center", va="bottom",
                 fontsize=9, color="#cccccc", fontweight="bold", zorder=3)
         count_text = ax.text(x, y, "", ha="center", va="center",
                               fontsize=14, color="white", fontweight="bold", zorder=3)
         shelf_count_texts[entity.name] = count_text
 
-    # Robot marker
-    robot_dot, = ax.plot([], [], "o", color="#2ecc71", markersize=18,
-                          markeredgecolor="white", markeredgewidth=2, zorder=5)
+    # Robot marker (rectangle with actual dimensions)
+    rw = robot.width if robot.width > 0 else 0.6
+    rh = robot.height if robot.height > 0 else 0.6
+    robot_patch = plt.Rectangle((0, 0), rw, rh,
+                                 facecolor="#2ecc71", edgecolor="white", linewidth=2,
+                                 alpha=0.9, zorder=5)
+    ax.add_patch(robot_patch)
     robot_label = ax.text(0, 0, "R", ha="center", va="center",
                            fontsize=9, color="white", fontweight="bold", zorder=6)
+    # Keep robot_dot for trail tracking (invisible)
+    robot_dot, = ax.plot([], [], "o", color="#2ecc71", markersize=0, zorder=0)
 
     # Trail
     trail_x, trail_y = [], []
@@ -180,7 +188,8 @@ def animate_scenario(config_path, speed_multiplier=1.0):
 
         x, y, state, s_count, d_count, comp_id = get_state_at(t)
 
-        # Robot position
+        # Robot position (rectangle centered on x, y)
+        robot_patch.set_xy((x - rw/2, y - rh/2))
         robot_dot.set_data([x], [y])
         robot_label.set_position((x, y))
 
@@ -217,7 +226,7 @@ def animate_scenario(config_path, speed_multiplier=1.0):
             "placing": "#e67e22",
             "placed": "#e67e22",
         }
-        robot_dot.set_color(state_colors.get(state, "#2ecc71"))
+        robot_patch.set_facecolor(state_colors.get(state, "#2ecc71"))
 
         state_labels = {
             "idle": "IDLE",
@@ -239,7 +248,7 @@ def animate_scenario(config_path, speed_multiplier=1.0):
         frac = d_count / entity_cap[src_name] if entity_cap[src_name] > 0 else 0
         tp_bar.set_width(cfg.floor_width * frac)
 
-        return (robot_dot, robot_label, trail_line, carried_dot,
+        return (robot_patch, robot_label, trail_line, carried_dot,
                 time_text, status_text, progress_text, tp_bar)
 
     total_frames = int(total_time / frame_dt) + 1

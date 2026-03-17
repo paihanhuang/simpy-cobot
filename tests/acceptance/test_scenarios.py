@@ -116,3 +116,31 @@ def test_analytical_total_time():
 
     assert m.total_time == pytest.approx(expected, rel=0.01)
     assert m.components_moved == 5
+
+
+# R6: Dimensions — larger robot docks further, shorter effective travel → higher throughput
+def test_larger_robot_shorter_travel():
+    small = ScenarioConfig(
+        name="small_robot", floor_width=20.0, floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (5.0, 5.0), capacity=10, width=2.0, height=1.0),
+            Entity("b", "shelf", (15.0, 5.0), capacity=0, width=2.0, height=1.0),
+        ],
+        robots=[RobotConfig("r1", 1.0, 1.0, 1.0, (5.0, 3.0), width=0.5, height=0.5)],
+        tasks=[Task("move_components", "a", "b", 10, "r1")],
+    )
+    large = ScenarioConfig(
+        name="large_robot", floor_width=20.0, floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (5.0, 5.0), capacity=10, width=2.0, height=1.0),
+            Entity("b", "shelf", (15.0, 5.0), capacity=0, width=2.0, height=1.0),
+        ],
+        robots=[RobotConfig("r1", 1.0, 1.0, 1.0, (5.0, 3.0), width=1.5, height=1.5)],
+        tasks=[Task("move_components", "a", "b", 10, "r1")],
+    )
+
+    m_small = compute_metrics(run_simulation(small), small)
+    m_large = compute_metrics(run_simulation(large), large)
+
+    assert m_large.throughput > m_small.throughput
+    assert m_large.total_time < m_small.total_time
