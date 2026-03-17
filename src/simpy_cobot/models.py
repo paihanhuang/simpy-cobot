@@ -54,6 +54,72 @@ def effective_distance(
     return max(0.0, gap)
 
 
+def depart_distance(
+    from_pos: Position,
+    to_pos: Position,
+    from_entity: Entity,
+    robot: RobotConfig,
+) -> float:
+    """Distance from an entity to a free-space point (waypoint).
+
+    Subtracts only the departure-side extents (entity reach + robot reach).
+    The destination is free space, so no arrival-side subtraction.
+    """
+    cd = distance(from_pos, to_pos)
+    if cd == 0:
+        return 0.0
+
+    dx = (to_pos[0] - from_pos[0]) / cd
+    dy = (to_pos[1] - from_pos[1]) / cd
+
+    from_reach = _aabb_reach(from_entity.width, from_entity.height, dx, dy)
+    robot_reach = _aabb_reach(robot.width, robot.height, dx, dy)
+
+    return max(0.0, cd - from_reach - robot_reach)
+
+
+def waypoint_path_distance(
+    waypoints: list[Position],
+    source_entity: Entity,
+    dest_entity: Entity,
+    robot: RobotConfig,
+    from_entity: Entity | None = None,
+) -> float:
+    """Total travel distance through a waypoint chain.
+
+    Segments:
+    - First (entity/free-space → wp1): depart_distance if from_entity, else raw distance
+    - Middle (wp → wp): raw Euclidean distance
+    - Last (wp_n → dest entity): effective_distance with from_entity=None
+    """
+    if not waypoints:
+        return effective_distance(
+            source_entity.position, dest_entity.position,
+            to_entity=dest_entity, robot=robot, from_entity=from_entity,
+        )
+
+    total = 0.0
+    origin = source_entity.position
+
+    # First segment: origin → waypoints[0]
+    if from_entity is not None:
+        total += depart_distance(origin, waypoints[0], from_entity, robot)
+    else:
+        total += distance(origin, waypoints[0])
+
+    # Middle segments: wp[i] → wp[i+1]
+    for i in range(len(waypoints) - 1):
+        total += distance(waypoints[i], waypoints[i + 1])
+
+    # Last segment: wp[-1] → dest entity (free-space arrival)
+    total += effective_distance(
+        waypoints[-1], dest_entity.position,
+        to_entity=dest_entity, robot=robot, from_entity=None,
+    )
+
+    return total
+
+
 def _aabb_overlaps(
     ax: float, ay: float, aw: float, ah: float,
     bx: float, by: float, bw: float, bh: float,
@@ -113,6 +179,8 @@ class Task:
     destination: str
     count: int
     robot: str
+    waypoints: list[Position] = field(default_factory=list)
+    # Extension point: return_waypoints for asymmetric routes (not implemented yet)
 
     def __post_init__(self) -> None:
         if self.count < 0:
@@ -181,7 +249,8 @@ class ScenarioConfig:
                                 f"entity '{entity.name}'"
                             )
 
-        # Task reference validation
+        # Task reference and waypoint validation
+        robot_by_name = {r.name: r for r in self.robots}
         source_demand: dict[str, int] = {}
         for task in self.tasks:
             if task.source not in entity_names:
@@ -191,6 +260,18 @@ class ScenarioConfig:
             if task.robot not in robot_names:
                 raise ValueError(f"Task robot '{task.robot}' references nonexistent robot")
             source_demand[task.source] = source_demand.get(task.source, 0) + task.count
+            # Waypoint validation: must fit robot within floor bounds
+            if task.waypoints and task.robot in robot_by_name:
+                tr = robot_by_name[task.robot]
+                rhw, rhh = tr.width / 2, tr.height / 2
+                for wi, wp in enumerate(task.waypoints):
+                    wx, wy = wp
+                    if not (rhw <= wx <= self.floor_width - rhw
+                            and rhh <= wy <= self.floor_height - rhh):
+                        raise ValueError(
+                            f"Task waypoint {wi} ({wx}, {wy}) with robot '{task.robot}' "
+                            f"(size {tr.width}x{tr.height}) exceeds floor bounds"
+                        )
 
         entity_by_name = {e.name: e for e in self.entities}
         for source_name, total_count in source_demand.items():
@@ -238,12 +319,14 @@ def _parse_robot(data: dict[str, Any]) -> RobotConfig:
 
 
 def _parse_task(data: dict[str, Any]) -> Task:
+    waypoints = [tuple(wp) for wp in data.get("waypoints", [])]
     return Task(
         type=data["type"],
         source=data["source"],
         destination=data["destination"],
         count=data["count"],
         robot=data["robot"],
+        waypoints=waypoints,
     )
 
 

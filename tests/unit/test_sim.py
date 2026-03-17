@@ -189,3 +189,86 @@ def test_larger_robot_shorter_travel():
         return t
 
     assert total_travel(log_large) < total_travel(log_small)
+
+
+# --- Waypoint tests ---
+
+def test_waypoints_increase_travel():
+    """Detour waypoints → longer travel than straight line."""
+    straight = ScenarioConfig(
+        name="straight", floor_width=20.0, floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (5.0, 5.0), capacity=1),
+            Entity("b", "shelf", (15.0, 5.0), capacity=0),
+        ],
+        robots=[RobotConfig("r1", 1.0, 0.0, 0.0, (5.0, 5.0))],
+        tasks=[Task("move_components", "a", "b", 1, "r1")],
+    )
+    detour = ScenarioConfig(
+        name="detour", floor_width=20.0, floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (5.0, 5.0), capacity=1),
+            Entity("b", "shelf", (15.0, 5.0), capacity=0),
+        ],
+        robots=[RobotConfig("r1", 1.0, 0.0, 0.0, (5.0, 5.0))],
+        tasks=[Task("move_components", "a", "b", 1, "r1",
+                     waypoints=[(10.0, 9.0)])],
+    )
+    log_s = run_simulation(straight)
+    log_d = run_simulation(detour)
+
+    time_s = max(e.timestamp for e in log_s)
+    time_d = max(e.timestamp for e in log_d)
+    assert time_d > time_s
+
+
+def test_no_waypoints_backward_compat():
+    """Empty waypoints = identical to current behavior."""
+    cfg = ScenarioConfig(
+        name="compat", floor_width=20.0, floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (5.0, 5.0), capacity=3),
+            Entity("b", "shelf", (15.0, 5.0), capacity=0),
+        ],
+        robots=[RobotConfig("r1", 1.0, 1.0, 1.0, (5.0, 5.0))],
+        tasks=[Task("move_components", "a", "b", 3, "r1", waypoints=[])],
+    )
+    log = run_simulation(cfg)
+    # Trip1: 0+1+10+1=12, Trip2-3: 10+1+10+1=22 → total=56
+    place_events = [e for e in log if e.event_type == "place"]
+    assert len(place_events) == 3
+    assert place_events[-1].timestamp + 1.0 == pytest.approx(56.0)
+
+
+def test_waypoints_return_trip_reverses():
+    """Return trip uses reversed waypoints. 2 components to verify both directions."""
+    cfg = ScenarioConfig(
+        name="return", floor_width=20.0, floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (5.0, 5.0), capacity=2),
+            Entity("b", "shelf", (15.0, 5.0), capacity=0),
+        ],
+        robots=[RobotConfig("r1", 1.0, 0.0, 0.0, (5.0, 5.0))],
+        tasks=[Task("move_components", "a", "b", 2, "r1",
+                     waypoints=[(10.0, 9.0)])],
+    )
+    log = run_simulation(cfg)
+
+    # Forward: a(5,5) → wp(10,9) → b(15,5). Raw distances.
+    import math
+    d_a_wp = math.hypot(10 - 5, 9 - 5)   # 6.403
+    d_wp_b = math.hypot(15 - 10, 5 - 9)  # 6.403
+    fwd = d_a_wp + d_wp_b
+
+    # Return: b(15,5) → wp(10,9) → a(5,5). Same total distance (symmetric).
+    ret = d_wp_b + d_a_wp
+
+    # Trip1: first move to source is direct (0 distance, start=source), then fwd
+    # Trip2: return trip, then fwd again
+    # Total = 0 + fwd + ret + fwd = 2*fwd + ret ≈ 3 * 12.806 ≈ 19.209... wait
+    # Actually fwd = ret since same waypoints reversed and same distances
+    expected = fwd + ret + fwd  # trip1 fwd + trip2 return + trip2 fwd
+
+    place_events = [e for e in log if e.event_type == "place"]
+    assert len(place_events) == 2
+    assert place_events[-1].timestamp == pytest.approx(expected, rel=0.01)

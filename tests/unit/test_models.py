@@ -11,9 +11,11 @@ from simpy_cobot.models import (
     RobotConfig,
     ScenarioConfig,
     Task,
+    depart_distance,
     distance,
     effective_distance,
     load_config,
+    waypoint_path_distance,
 )
 
 # --- distance ---
@@ -329,5 +331,95 @@ def test_load_config_invalid_entity_triggers_validation():
     try:
         with pytest.raises(ValueError, match="bounding box exceeds floor bounds"):
             load_config(path)
+    finally:
+        os.unlink(path)
+
+
+# --- depart_distance ---
+
+def test_depart_distance_horizontal():
+    """Entity→waypoint: subtract only departure-side extents."""
+    src = _shelf((5.0, 5.0), w=2.0, h=1.0)
+    r = _robot(w=0.5, h=0.5)
+    # Horizontal dir: src_reach=1.0, robot_reach=0.25
+    # gap = 10 - 1.0 - 0.25 = 8.75  (no arrival-side subtraction)
+    d = depart_distance((5.0, 5.0), (15.0, 5.0), src, r)
+    assert d == pytest.approx(8.75)
+
+
+def test_depart_distance_zero():
+    d = depart_distance((5.0, 5.0), (5.0, 5.0), _shelf((5.0, 5.0)), _robot())
+    assert d == 0.0
+
+
+# --- waypoint_path_distance ---
+
+def test_waypoint_path_distance_no_waypoints():
+    """No waypoints = same as effective_distance."""
+    src = _shelf((5.0, 5.0), w=2.0, h=1.0)
+    dst = _shelf((15.0, 5.0), w=2.0, h=1.0)
+    r = _robot(w=0.5, h=0.5)
+    d_wp = waypoint_path_distance([], src, dst, r, from_entity=src)
+    d_eff = effective_distance((5.0, 5.0), (15.0, 5.0), dst, r, from_entity=src)
+    assert d_wp == pytest.approx(d_eff)
+
+
+def test_waypoint_path_distance_detour():
+    """Waypoint detour is longer than straight line."""
+    src = _shelf((5.0, 5.0))
+    dst = _shelf((15.0, 5.0))
+    r = _robot()
+    straight = waypoint_path_distance([], src, dst, r, from_entity=src)
+    detour = waypoint_path_distance([(10.0, 9.0)], src, dst, r, from_entity=src)
+    assert detour > straight
+
+
+# --- Waypoint validation ---
+
+def test_waypoint_validation_robot_padded():
+    """Waypoint too close to wall for robot size → error."""
+    with pytest.raises(ValueError, match="waypoint.*exceeds floor bounds"):
+        ScenarioConfig(
+            name="test", floor_width=20.0, floor_height=10.0,
+            entities=[
+                Entity("a", "shelf", (5.0, 5.0), capacity=1),
+                Entity("b", "shelf", (15.0, 5.0), capacity=0),
+            ],
+            robots=[RobotConfig("r1", 1.0, 0.0, 0.0, (10.0, 5.0), width=2.0, height=2.0)],
+            tasks=[Task("move_components", "a", "b", 1, "r1",
+                         waypoints=[(0.5, 5.0)])],  # too close to left wall for 2.0-wide robot
+        )
+
+
+def test_waypoints_parsed_from_json():
+    data = {
+        "name": "test", "floor_width": 20.0, "floor_height": 10.0,
+        "entities": [
+            {"name": "a", "type": "shelf", "position": [5.0, 5.0], "capacity": 1},
+            {"name": "b", "type": "shelf", "position": [15.0, 5.0], "capacity": 0},
+        ],
+        "robots": [{"name": "r1", "speed": 1.0, "pick_time": 0, "place_time": 0, "start_position": [10.0, 5.0]}],
+        "tasks": [{"type": "move_components", "source": "a", "destination": "b",
+                    "count": 1, "robot": "r1", "waypoints": [[10.0, 8.0], [12.0, 8.0]]}],
+    }
+    path = _write_json(data)
+    try:
+        config = load_config(path)
+        assert len(config.tasks[0].waypoints) == 2
+        assert config.tasks[0].waypoints[0] == (10.0, 8.0)
+    finally:
+        os.unlink(path)
+
+
+def test_waypoints_default_empty():
+    data = {
+        "name": "test", "floor_width": 20.0, "floor_height": 10.0,
+        "entities": [], "robots": [], "tasks": [],
+    }
+    path = _write_json(data)
+    try:
+        config = load_config(path)
+        # no tasks, but verify parser doesn't crash without waypoints field
+        assert len(config.tasks) == 0
     finally:
         os.unlink(path)
