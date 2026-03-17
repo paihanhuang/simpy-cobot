@@ -47,7 +47,7 @@ class EditMode:
 
         # Drag state
         self._dragging = None
-        self._drag_threshold = 0.5
+        self._drag_threshold = 0.8
 
         # Connect events
         self._cid_press = fig.canvas.mpl_connect("button_press_event", self._on_press)
@@ -67,11 +67,26 @@ class EditMode:
     def _on_press(self, event):
         if event.inaxes != self.ax or event.xdata is None:
             return
-        self._press_pos = (event.xdata, event.ydata)
+
+        if event.button == 3:
+            # Right-click: remove nearest waypoint
+            idx = self._find_nearest_wp(event.xdata, event.ydata)
+            if idx is not None:
+                self.waypoints.pop(idx)
+                self._update_path()
+                self.fig.canvas.draw_idle()
+            return
+
         if event.button == 1:
+            # Left-click: check if near existing waypoint (start drag), else add new
             idx = self._find_nearest_wp(event.xdata, event.ydata)
             if idx is not None:
                 self._dragging = idx
+            else:
+                insert_pos = self._best_insert_position(event.xdata, event.ydata)
+                self.waypoints.insert(insert_pos, (event.xdata, event.ydata))
+                self._update_path()
+                self.fig.canvas.draw_idle()
 
     def _on_motion(self, event):
         if self._dragging is not None and event.inaxes == self.ax and event.xdata is not None:
@@ -80,36 +95,7 @@ class EditMode:
             self.fig.canvas.draw_idle()
 
     def _on_release(self, event):
-        if event.inaxes != self.ax or event.xdata is None:
-            self._dragging = None
-            self._press_pos = None
-            return
-
-        if self._dragging is not None:
-            self._dragging = None
-            self._press_pos = None
-            return
-
-        if event.button == 3:
-            # Right-click: remove nearest
-            idx = self._find_nearest_wp(event.xdata, event.ydata)
-            if idx is not None:
-                self.waypoints.pop(idx)
-                self._update_path()
-                self.fig.canvas.draw_idle()
-        elif event.button == 1 and self._press_pos is not None:
-            # Left-click (not drag): add waypoint
-            px, py = self._press_pos
-            if abs(px - event.xdata) < 0.3 and abs(py - event.ydata) < 0.3:
-                idx = self._find_nearest_wp(event.xdata, event.ydata)
-                if idx is None:
-                    # Insert in order along the path
-                    insert_pos = self._best_insert_position(event.xdata, event.ydata)
-                    self.waypoints.insert(insert_pos, (event.xdata, event.ydata))
-                    self._update_path()
-                    self.fig.canvas.draw_idle()
-
-        self._press_pos = None
+        self._dragging = None
 
     def _best_insert_position(self, x, y):
         """Find the best position to insert a waypoint that minimizes total path length."""
@@ -472,6 +458,9 @@ def launch(config_path, speed_multiplier=10.0):
     """Launch the interactive editor + animation."""
     cfg = load_config(config_path)
 
+    # Disable toolbar so it doesn't intercept mouse events
+    matplotlib.rcParams["toolbar"] = "None"
+
     fig, ax = plt.subplots(figsize=(12, 7))
     fig.patch.set_facecolor("#1a1a2e")
     ax.set_facecolor("#16213e")
@@ -509,7 +498,8 @@ def launch(config_path, speed_multiplier=10.0):
 
     ax.set_title(cfg.name, fontsize=13, fontweight="bold", color="#ecf0f1", pad=10)
 
-    EditMode(fig, ax, cfg, config_path, speed_multiplier)
+    # Must keep reference — GC disconnects event handlers if EditMode is collected
+    fig._edit_mode = EditMode(fig, ax, cfg, config_path, speed_multiplier)
     plt.show()
 
 
