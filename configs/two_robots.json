@@ -1,0 +1,46 @@
+{
+  "name": "two_robots",
+  "floor_width": 20.0,
+  "floor_height": 10.0,
+  "entities": [
+    {"name": "shelf_a", "type": "shelf", "position": [2.0, 5.0], "capacity": 20, "width": 2.0, "height": 1.0},
+    {"name": "shelf_b", "type": "shelf", "position": [12.0, 5.0], "capacity": 0, "width": 2.0, "height": 1.0}
+  ],
+  "robots": [
+    {
+      "name": "robot_1",
+      "speed": 1.0,
+      "pick_time": 0.0,
+      "place_time": 0.0,
+      "start_position": [2.0, 3.5],
+      "width": 0.5,
+      "height": 0.5
+    },
+    {
+      "name": "robot_2",
+      "speed": 1.0,
+      "pick_time": 0.0,
+      "place_time": 0.0,
+      "start_position": [2.0, 6.5],
+      "width": 0.5,
+      "height": 0.5
+    }
+  ],
+  "tasks": [
+    {
+      "type": "move_components",
+      "source": "shelf_a",
+      "destination": "shelf_b",
+      "count": 10,
+      "robot": "robot_1"
+    },
+    {
+      "type": "move_components",
+      "source": "shelf_a",
+      "destination": "shelf_b",
+      "count": 10,
+      "robot": "robot_2"
+    }
+  ],
+  "seed": 42
+}
