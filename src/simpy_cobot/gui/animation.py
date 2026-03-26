@@ -19,8 +19,12 @@ STATE_COLORS = {
 
 
 def play_animation(fig, ax, cfg: ScenarioConfig, total_text, help_text,
-                   speed_multiplier: float = 10.0):
-    """Run simulation and animate all robots concurrently."""
+                   speed_multiplier: float = 10.0, on_done=None):
+    """Run simulation and animate all robots concurrently.
+
+    Returns a callable that stops the animation when invoked.
+    *on_done* is called (no args) when the animation finishes naturally.
+    """
     log = run_simulation(cfg)
     metrics = compute_metrics(log, cfg)
 
@@ -120,12 +124,6 @@ def play_animation(fig, ax, cfg: ScenarioConfig, total_text, help_text,
         y = kf0[2] + frac * (kf1[2] - kf0[2])
         return x, y, kf1[3]
 
-    def on_key(event):
-        if event.key == "q":
-            plt.close(fig)
-
-    fig.canvas.mpl_connect("key_press_event", on_key)
-
     def update(frame):
         t = frame * frame_dt
         if t > total_time:
@@ -156,6 +154,9 @@ def play_animation(fig, ax, cfg: ScenarioConfig, total_text, help_text,
         frac = done / total_components if total_components > 0 else 0
         tp_bar.set_width(cfg.floor_width * frac)
 
+        if frame >= total_frames - 1 and on_done is not None:
+            on_done()
+
         return ()
 
     total_frames = int(total_time / frame_dt) + 1
@@ -164,3 +165,9 @@ def play_animation(fig, ax, cfg: ScenarioConfig, total_text, help_text,
     # Keep reference
     fig._anim = anim
     fig.canvas.draw_idle()
+
+    def stop():
+        """Stop the animation and clean up."""
+        anim.event_source.stop()
+
+    return stop

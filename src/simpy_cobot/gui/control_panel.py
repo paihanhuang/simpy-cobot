@@ -55,6 +55,8 @@ class PanelCallbacks:
     on_entity_capacity_cycle: Callable[[int], None]
     on_entity_link: Callable[[], None]
     on_reset: Callable[[], None]
+    on_start: Callable[[], None] = lambda: None
+    on_stop: Callable[[], None] = lambda: None
 
 
 class ControlPanel:
@@ -245,21 +247,47 @@ class ControlPanel:
             ax_slot.set_visible(False)
             self.slot_axes.append(ax_slot)
 
-        # [Reset] button at the bottom of the panel
-        reset_btn_y = PANEL_BOTTOM
-        self.ax_btn_reset = fig.add_axes(
-            [PANEL_LEFT, reset_btn_y, PANEL_WIDTH, btn_h],
+        # Action buttons: [Start] [Stop] [Reset] in a row at the bottom
+        action_btn_y = PANEL_BOTTOM
+        action_btn_w = (PANEL_WIDTH - 2 * btn_gap) / 3
+
+        self.ax_btn_start = fig.add_axes(
+            [PANEL_LEFT, action_btn_y, action_btn_w, btn_h],
             facecolor=BUTTON_BG,
         )
-        self.btn_reset = Button(self.ax_btn_reset, "[Reset]",
+        self.ax_btn_stop = fig.add_axes(
+            [PANEL_LEFT + action_btn_w + btn_gap, action_btn_y, action_btn_w, btn_h],
+            facecolor=BUTTON_BG,
+        )
+        self.ax_btn_reset = fig.add_axes(
+            [PANEL_LEFT + 2 * (action_btn_w + btn_gap), action_btn_y, action_btn_w, btn_h],
+            facecolor=BUTTON_BG,
+        )
+
+        self.btn_start = Button(self.ax_btn_start, "Start",
                                 color=BUTTON_BG, hovercolor=BUTTON_HOVER)
-        self.btn_reset.label.set_color(TEXT_COLOR)
-        self.btn_reset.label.set_fontfamily("monospace")
-        self.btn_reset.label.set_fontweight("bold")
-        self.btn_reset.label.set_fontsize(8)
-        for spine in self.ax_btn_reset.spines.values():
-            spine.set_color(PANEL_BORDER)
+        self.btn_stop = Button(self.ax_btn_stop, "Stop",
+                               color=BUTTON_BG, hovercolor=BUTTON_HOVER)
+        self.btn_reset = Button(self.ax_btn_reset, "Reset",
+                                color=BUTTON_BG, hovercolor=BUTTON_HOVER)
+
+        for btn in (self.btn_start, self.btn_stop, self.btn_reset):
+            btn.label.set_color(TEXT_COLOR)
+            btn.label.set_fontfamily("monospace")
+            btn.label.set_fontweight("bold")
+            btn.label.set_fontsize(8)
+
+        self._action_axes = [self.ax_btn_start, self.ax_btn_stop, self.ax_btn_reset]
+        for ax_btn in self._action_axes:
+            for spine in ax_btn.spines.values():
+                spine.set_color(PANEL_BORDER)
+
+        self.btn_start.on_clicked(self._on_start_clicked)
+        self.btn_stop.on_clicked(self._on_stop_clicked)
         self.btn_reset.on_clicked(self._on_reset_clicked)
+
+        # Start in edit mode: Stop disabled
+        self.set_mode("edit")
 
         # Collect all panel axes for event filtering
         self._all_axes = (
@@ -269,7 +297,7 @@ class ControlPanel:
             + [self.ax_panel, self.ax_btn_add, self.ax_btn_rem]
             + self.label_axes
             + self.slot_axes
-            + [self.ax_btn_reset]
+            + self._action_axes
         )
 
         # Click-to-select: detect clicks on label axes (workers and entities)
@@ -310,7 +338,19 @@ class ControlPanel:
             return
         self.callbacks.on_entity_link()
 
+    def _on_start_clicked(self, event) -> None:
+        if getattr(self, "_mode", "edit") != "edit":
+            return
+        self.callbacks.on_start()
+
+    def _on_stop_clicked(self, event) -> None:
+        if getattr(self, "_mode", "edit") != "running":
+            return
+        self.callbacks.on_stop()
+
     def _on_reset_clicked(self, event) -> None:
+        if getattr(self, "_mode", "edit") != "edit":
+            return
         self.callbacks.on_reset()
 
     def _on_entity_add_clicked(self, event) -> None:
@@ -531,8 +571,46 @@ class ControlPanel:
 
         self.fig.canvas.draw_idle()
 
+    def set_mode(self, mode: str) -> None:
+        """Configure button states for 'edit' or 'running' mode.
+
+        Edit mode: Start and Reset enabled, Stop disabled.
+        Running mode: Stop enabled, Start and Reset disabled.
+        """
+        dim_color = "#555555"
+        if mode == "edit":
+            self.btn_start.label.set_color(TEXT_COLOR)
+            self.btn_reset.label.set_color(TEXT_COLOR)
+            self.btn_stop.label.set_color(dim_color)
+            self.ax_btn_start.set_navigate(True)
+            self.ax_btn_reset.set_navigate(True)
+            self.ax_btn_stop.set_navigate(False)
+        elif mode == "running":
+            self.btn_start.label.set_color(dim_color)
+            self.btn_reset.label.set_color(dim_color)
+            self.btn_stop.label.set_color(TEXT_COLOR)
+            self.ax_btn_start.set_navigate(False)
+            self.ax_btn_reset.set_navigate(False)
+            self.ax_btn_stop.set_navigate(True)
+        self._mode = mode
+
     def hide(self) -> None:
-        """Hide all panel axes before animation starts."""
+        """Hide panel axes except action buttons (Start/Stop/Reset)."""
         for ax in self._all_axes:
+            if ax in self._action_axes:
+                continue
             ax.set_visible(False)
+        self.fig.canvas.draw_idle()
+
+    def show(self) -> None:
+        """Restore visibility of all panel axes."""
+        for ax in self._all_axes:
+            ax.set_visible(True)
+        # Entity slots that exceed current count stay hidden
+        for i in range(self._entity_count, MAX_ENTITY_SLOTS):
+            self.entity_label_axes[i].set_visible(False)
+        # Worker slots that exceed current count stay hidden
+        for i in range(self._worker_count, MAX_SLOTS):
+            self.label_axes[i].set_visible(False)
+            self.slot_axes[i].set_visible(False)
         self.fig.canvas.draw_idle()

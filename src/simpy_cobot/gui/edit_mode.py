@@ -25,8 +25,8 @@ class EditMode:
     - 1-9: select active robot
     - W + click: add new worker
     - E + click: add new entity (workstation)
-    - Enter: run simulation
     - S: save config
+    - Start/Stop/Reset via panel buttons
     """
 
     def __init__(self, fig, ax, cfg: ScenarioConfig, config_path: str,
@@ -77,7 +77,7 @@ class EditMode:
         )
         self.help_text = ax.text(
             0.5, 0.95,
-            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | S=Save\n"
             f"Workers: {worker_names}",
             transform=ax.transAxes, ha="center", fontsize=8,
             color="#f39c12", fontfamily="monospace",
@@ -94,6 +94,7 @@ class EditMode:
         self._dragging = None
         self._drag_threshold = 0.8
         self._dragging_entity: int | None = None
+        self._stop_animation = None
 
         self._cid_press = fig.canvas.mpl_connect("button_press_event", self._on_press)
         self._cid_release = fig.canvas.mpl_connect("button_release_event", self._on_release)
@@ -350,7 +351,7 @@ class EditMode:
         )
         self.help_text = self.ax.text(
             0.5, 0.95,
-            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | S=Save\n"
             f"Workers: {worker_names}",
             transform=self.ax.transAxes, ha="center", fontsize=8,
             color="#f39c12", fontfamily="monospace",
@@ -487,10 +488,7 @@ class EditMode:
         return best_idx
 
     def _on_key(self, event):
-        if event.key == "enter":
-            self._disconnect()
-            self._run()
-        elif event.key in ("s", "S"):
+        if event.key in ("s", "S"):
             self._save_config()
         elif event.key in ("w", "W"):
             self._adding_worker = True
@@ -649,7 +647,7 @@ class EditMode:
             for i, w in enumerate(self.workers)
         )
         self.help_text.set_text(
-            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | S=Save\n"
             f"Workers: {worker_names}"
         )
 
@@ -695,6 +693,35 @@ class EditMode:
         self.fig.canvas.mpl_disconnect(self._cid_release)
         self.fig.canvas.mpl_disconnect(self._cid_motion)
         self.fig.canvas.mpl_disconnect(self._cid_key)
+
+    def _reconnect(self):
+        """Re-attach event handlers after returning from animation."""
+        self._cid_press = self.fig.canvas.mpl_connect("button_press_event", self._on_press)
+        self._cid_release = self.fig.canvas.mpl_connect("button_release_event", self._on_release)
+        self._cid_motion = self.fig.canvas.mpl_connect("motion_notify_event", self._on_motion)
+        self._cid_key = self.fig.canvas.mpl_connect("key_press_event", self._on_key)
+
+    def _start(self):
+        """Start the simulation -- called by the panel Start button."""
+        self._disconnect()
+        if self.panel:
+            self.panel.set_mode("running")
+        self._stop_animation = None
+        self._run()
+
+    def _stop(self):
+        """Stop animation mid-play and return to edit mode."""
+        if self._stop_animation is not None:
+            self._stop_animation()
+            self._stop_animation = None
+        self._reconnect()
+        if self.panel:
+            self.panel.set_mode("edit")
+            self.panel.show()
+        self._redraw_floor()
+        self._refresh_panel()
+        self._refresh_entity_panel()
+        self.fig.canvas.draw_idle()
 
     def _save_config(self):
         robots = []
@@ -773,4 +800,5 @@ class EditMode:
             t.remove()
         self.dist_texts.clear()
 
-        self.on_run_callback(cfg, self.total_text, self.help_text)
+        stop_fn = self.on_run_callback(cfg, self.total_text, self.help_text)
+        self._stop_animation = stop_fn

@@ -40,7 +40,10 @@ def launch(config_path, speed_multiplier=10.0):
     panel = ControlPanel(fig, panel_callbacks)
 
     def on_run(run_cfg, total_text, help_text):
-        play_animation(fig, ax, run_cfg, total_text, help_text, speed_multiplier)
+        def on_anim_done():
+            edit_mode._stop()
+        return play_animation(fig, ax, run_cfg, total_text, help_text,
+                              speed_multiplier, on_done=on_anim_done)
 
     edit_mode = EditMode(fig, ax, cfg, config_path, speed_multiplier, on_run,
                          panel=panel)
@@ -57,6 +60,8 @@ def launch(config_path, speed_multiplier=10.0):
     panel.callbacks.on_entity_capacity_cycle = edit_mode._cycle_entity_capacity
     panel.callbacks.on_entity_link = edit_mode._link_entities
     panel.callbacks.on_reset = edit_mode._reset
+    panel.callbacks.on_start = edit_mode._start
+    panel.callbacks.on_stop = edit_mode._stop
     plt.show()
 
 
@@ -64,5 +69,5 @@ if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "configs/two_shelves_closer.json"
     speed = float(sys.argv[2]) if len(sys.argv) > 2 else 10.0
     print(f"Interactive editor: {config_path}")
-    print("Controls: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save | Q=Quit")
+    print("Controls: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | S=Save | Start/Stop buttons")
     launch(config_path, speed_multiplier=speed)
