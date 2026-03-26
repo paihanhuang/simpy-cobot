@@ -54,6 +54,7 @@ class PanelCallbacks:
     on_entity_select: Callable[[int], None]
     on_entity_capacity_cycle: Callable[[int], None]
     on_entity_link: Callable[[], None]
+    on_reset: Callable[[], None]
 
 
 class ControlPanel:
@@ -244,6 +245,22 @@ class ControlPanel:
             ax_slot.set_visible(False)
             self.slot_axes.append(ax_slot)
 
+        # [Reset] button at the bottom of the panel
+        reset_btn_y = PANEL_BOTTOM
+        self.ax_btn_reset = fig.add_axes(
+            [PANEL_LEFT, reset_btn_y, PANEL_WIDTH, btn_h],
+            facecolor=BUTTON_BG,
+        )
+        self.btn_reset = Button(self.ax_btn_reset, "[Reset]",
+                                color=BUTTON_BG, hovercolor=BUTTON_HOVER)
+        self.btn_reset.label.set_color(TEXT_COLOR)
+        self.btn_reset.label.set_fontfamily("monospace")
+        self.btn_reset.label.set_fontweight("bold")
+        self.btn_reset.label.set_fontsize(8)
+        for spine in self.ax_btn_reset.spines.values():
+            spine.set_color(PANEL_BORDER)
+        self.btn_reset.on_clicked(self._on_reset_clicked)
+
         # Collect all panel axes for event filtering
         self._all_axes = (
             [self.ax_entity_title, self.ax_btn_entity_add, self.ax_btn_entity_rem,
@@ -252,6 +269,7 @@ class ControlPanel:
             + [self.ax_panel, self.ax_btn_add, self.ax_btn_rem]
             + self.label_axes
             + self.slot_axes
+            + [self.ax_btn_reset]
         )
 
         # Click-to-select: detect clicks on label axes (workers and entities)
@@ -291,6 +309,9 @@ class ControlPanel:
         if self._entity_count < 2:
             return
         self.callbacks.on_entity_link()
+
+    def _on_reset_clicked(self, event) -> None:
+        self.callbacks.on_reset()
 
     def _on_entity_add_clicked(self, event) -> None:
         if self._entity_count >= MAX_ENTITY_SLOTS:

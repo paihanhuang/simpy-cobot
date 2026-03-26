@@ -35,6 +35,7 @@ def launch(config_path, speed_multiplier=10.0):
         on_entity_select=lambda idx: None,
         on_entity_capacity_cycle=lambda idx: None,
         on_entity_link=lambda: None,
+        on_reset=lambda: None,
     )
     panel = ControlPanel(fig, panel_callbacks)
 
@@ -55,6 +56,7 @@ def launch(config_path, speed_multiplier=10.0):
     panel.callbacks.on_entity_select = edit_mode._on_entity_select
     panel.callbacks.on_entity_capacity_cycle = edit_mode._cycle_entity_capacity
     panel.callbacks.on_entity_link = edit_mode._link_entities
+    panel.callbacks.on_reset = edit_mode._reset
     plt.show()
 
 
@@ -62,5 +64,5 @@ if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "configs/two_shelves_closer.json"
     speed = float(sys.argv[2]) if len(sys.argv) > 2 else 10.0
     print(f"Interactive editor: {config_path}")
-    print("Controls: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save | Q=Quit")
+    print("Controls: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save | Q=Quit")
     launch(config_path, speed_multiplier=speed)

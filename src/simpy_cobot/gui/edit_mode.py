@@ -7,7 +7,7 @@ import math
 
 import matplotlib.pyplot as plt
 
-from ..models import Entity, Pipeline, ScenarioConfig, RobotConfig, Task, _aabb_overlaps, distance
+from ..models import Entity, Pipeline, ScenarioConfig, RobotConfig, Task, _aabb_overlaps, distance, load_config
 from . import ROBOT_COLORS
 from .control_panel import CAPACITY_PRESETS
 from .floor import derive_role_map
@@ -77,7 +77,7 @@ class EditMode:
         )
         self.help_text = ax.text(
             0.5, 0.95,
-            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save\n"
             f"Workers: {worker_names}",
             transform=ax.transAxes, ha="center", fontsize=8,
             color="#f39c12", fontfamily="monospace",
@@ -93,6 +93,7 @@ class EditMode:
 
         self._dragging = None
         self._drag_threshold = 0.8
+        self._dragging_entity: int | None = None
 
         self._cid_press = fig.canvas.mpl_connect("button_press_event", self._on_press)
         self._cid_release = fig.canvas.mpl_connect("button_release_event", self._on_release)
@@ -272,6 +273,40 @@ class EditMode:
                 self.entities, self.active_entity_idx, role_map,
             )
 
+    def _reset(self) -> None:
+        """Reload config from disk and reinitialize all state."""
+        cfg = load_config(self.config_path)
+        self.cfg = cfg
+
+        self.entities = list(cfg.entities)
+        self.pipelines = list(cfg.pipelines)
+        self._entity_counter = len(self.entities)
+        self.active_entity_idx = 0
+
+        self.workers.clear()
+        self.path_lines.clear()
+        entity_by_name = {e.name: e for e in cfg.entities}
+        for i, robot in enumerate(cfg.robots):
+            task = next((t for t in cfg.tasks if t.robot == robot.name), None)
+            self.workers.append({
+                "robot": robot,
+                "task": task,
+                "waypoints": list(task.waypoints) if task else [],
+                "color": ROBOT_COLORS[i % len(ROBOT_COLORS)],
+                "src": entity_by_name.get(task.source) if task else None,
+                "dst": entity_by_name.get(task.destination) if task else None,
+            })
+        self.active_idx = 0
+        self._dragging = None
+        self._dragging_entity = None
+        self._adding_worker = False
+        self._adding_entity = False
+
+        self._redraw_floor()
+        self._refresh_panel()
+        self._refresh_entity_panel()
+        self.fig.canvas.draw_idle()
+
     def _redraw_floor(self) -> None:
         """Redraw the floor with current entities, pipelines, and workers."""
         # Build a temporary config reflecting current state for floor drawing
@@ -315,7 +350,7 @@ class EditMode:
         )
         self.help_text = self.ax.text(
             0.5, 0.95,
-            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save\n"
             f"Workers: {worker_names}",
             transform=self.ax.transAxes, ha="center", fontsize=8,
             color="#f39c12", fontfamily="monospace",
@@ -325,6 +360,17 @@ class EditMode:
         self._update_all_paths()
 
     # --- Worker helpers (existing) ---
+
+    def _find_entity_at(self, x: float, y: float) -> int | None:
+        """Return index of entity whose bounding box contains (x, y), or None."""
+        for i, entity in enumerate(self.entities):
+            ex, ey = entity.position
+            ew = entity.width if entity.width > 0 else 2.0
+            eh = entity.height if entity.height > 0 else 1.0
+            if (ex - ew / 2 <= x <= ex + ew / 2
+                    and ey - eh / 2 <= y <= ey + eh / 2):
+                return i
+        return None
 
     def _find_nearest_wp(self, x, y):
         w = self.workers[self.active_idx]
@@ -357,6 +403,14 @@ class EditMode:
             return
 
         if event.button == 1:
+            # Entity drag takes priority over waypoint operations
+            entity_idx = self._find_entity_at(event.xdata, event.ydata)
+            if entity_idx is not None:
+                self._dragging_entity = entity_idx
+                self.active_entity_idx = entity_idx
+                self._refresh_entity_panel()
+                return
+
             idx = self._find_nearest_wp(event.xdata, event.ydata)
             if idx is not None:
                 self._dragging = idx
@@ -369,12 +423,51 @@ class EditMode:
                     self.fig.canvas.draw_idle()
 
     def _on_motion(self, event):
-        if self._dragging is not None and event.inaxes == self.ax and event.xdata is not None:
+        if event.inaxes != self.ax or event.xdata is None:
+            return
+
+        if self._dragging_entity is not None:
+            entity = self.entities[self._dragging_entity]
+            ew = entity.width if entity.width > 0 else 2.0
+            eh = entity.height if entity.height > 0 else 1.0
+            # Clamp to floor bounds
+            hw, hh = ew / 2, eh / 2
+            x = max(hw, min(event.xdata, self.cfg.floor_width - hw))
+            y = max(hh, min(event.ydata, self.cfg.floor_height - hh))
+            entity.position = (round(x, 2), round(y, 2))
+            # Lightweight update: redraw just the entity patches
+            self._redraw_floor()
+            self.fig.canvas.draw_idle()
+            return
+
+        if self._dragging is not None:
             self.workers[self.active_idx]["waypoints"][self._dragging] = (event.xdata, event.ydata)
             self._update_all_paths()
             self.fig.canvas.draw_idle()
 
     def _on_release(self, event):
+        if self._dragging_entity is not None:
+            entity = self.entities[self._dragging_entity]
+            # Check overlap with other entities on release
+            ew = entity.width if entity.width > 0 else 2.0
+            eh = entity.height if entity.height > 0 else 1.0
+            ex, ey = entity.position
+            for i, other in enumerate(self.entities):
+                if i == self._dragging_entity:
+                    continue
+                ow = other.width if other.width > 0 else 2.0
+                oh = other.height if other.height > 0 else 1.0
+                if _aabb_overlaps(ex, ey, ew, eh,
+                                  other.position[0], other.position[1], ow, oh):
+                    self.total_text.set_text(
+                        f"Warning: '{entity.name}' overlaps '{other.name}'"
+                    )
+                    break
+            self._dragging_entity = None
+            self._redraw_floor()
+            self._refresh_entity_panel()
+            self.fig.canvas.draw_idle()
+            return
         self._dragging = None
 
     def _best_insert(self, x, y):
@@ -404,6 +497,8 @@ class EditMode:
             self._adding_entity = False
             self.help_text.set_text("Click on floor to place new worker...")
             self.fig.canvas.draw_idle()
+        elif event.key in ("r", "R"):
+            self._reset()
         elif event.key in ("e", "E"):
             if len(self.entities) >= MAX_ENTITY_SLOTS:
                 self.total_text.set_text("Max 4 entities reached")
@@ -554,7 +649,7 @@ class EditMode:
             for i, w in enumerate(self.workers)
         )
         self.help_text.set_text(
-            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | R=reset | 1-9=select | Enter=Run | S=Save\n"
             f"Workers: {worker_names}"
         )
 
