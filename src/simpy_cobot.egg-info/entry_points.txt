@@ -1,0 +1,2 @@
+[console_scripts]
+simpy-cobot = simpy_cobot.cli:main
