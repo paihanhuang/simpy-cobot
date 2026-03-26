@@ -1,4 +1,4 @@
-"""Control panel for worker management — right-side UI panel."""
+"""Control panel for entity and worker management -- right-side UI panel."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,6 +9,7 @@ from matplotlib.patches import Rectangle
 from matplotlib.widgets import Button, Slider
 
 MAX_SLOTS = 8
+MAX_ENTITY_SLOTS = 4
 
 # Panel layout constants (figure-relative coordinates)
 PANEL_LEFT = 0.78
@@ -30,6 +31,17 @@ SLIDER_COLOR = "#3a3a5a"
 SLIDER_MIN = 0.1
 SLIDER_MAX = 5.0
 
+# Entity role colors
+ROLE_COLORS = {
+    "SRC": "#3498db",   # blue
+    "INT": "#9b59b6",   # purple
+    "DST": "#e74c3c",   # red
+    "---": "#777777",   # gray (standalone)
+}
+
+
+CAPACITY_PRESETS = [0, 5, 10, 20, 50]
+
 
 @dataclass
 class PanelCallbacks:
@@ -37,18 +49,119 @@ class PanelCallbacks:
     on_remove: Callable[[int], None]
     on_speed_change: Callable[[int, float], None]
     on_select: Callable[[int], None]
+    on_entity_add: Callable[[], None]
+    on_entity_remove: Callable[[int], None]
+    on_entity_select: Callable[[int], None]
+    on_entity_capacity_cycle: Callable[[int], None]
+    on_entity_link: Callable[[], None]
 
 
 class ControlPanel:
-    """Right-side panel with worker slots, add/remove buttons."""
+    """Right-side panel with entity slots above worker slots."""
 
     def __init__(self, fig: plt.Figure, callbacks: PanelCallbacks):
         self.fig = fig
         self.callbacks = callbacks
 
-        # Title area at top of panel
+        # --- Entity section (top) ---
+        # Entity title
+        entity_title_y = PANEL_BOTTOM + PANEL_HEIGHT - 0.06
+        self.ax_entity_title = fig.add_axes(
+            [PANEL_LEFT, entity_title_y, PANEL_WIDTH, 0.06],
+            facecolor=PANEL_BG,
+        )
+        self.ax_entity_title.set_xticks([])
+        self.ax_entity_title.set_yticks([])
+        for spine in self.ax_entity_title.spines.values():
+            spine.set_color(PANEL_BORDER)
+        self.entity_title_text = self.ax_entity_title.text(
+            0.5, 0.55, "Workstations: 0", transform=self.ax_entity_title.transAxes,
+            ha="center", va="center", fontsize=10, color=TEXT_COLOR,
+            fontweight="bold", fontfamily="monospace",
+        )
+
+        # [+Entity] and [-Entity] buttons
+        entity_btn_y = entity_title_y - 0.05
+        btn_h = 0.04
+        btn_gap = 0.01
+        half_w = (PANEL_WIDTH - btn_gap) / 2
+
+        self.ax_btn_entity_add = fig.add_axes(
+            [PANEL_LEFT, entity_btn_y, half_w, btn_h],
+            facecolor=BUTTON_BG,
+        )
+        self.ax_btn_entity_rem = fig.add_axes(
+            [PANEL_LEFT + half_w + btn_gap, entity_btn_y, half_w, btn_h],
+            facecolor=BUTTON_BG,
+        )
+
+        self.btn_entity_add = Button(self.ax_btn_entity_add, "[+Entity]",
+                                     color=BUTTON_BG, hovercolor=BUTTON_HOVER)
+        self.btn_entity_rem = Button(self.ax_btn_entity_rem, "[-Entity]",
+                                     color=BUTTON_BG, hovercolor=BUTTON_HOVER)
+
+        for btn in (self.btn_entity_add, self.btn_entity_rem):
+            btn.label.set_color(TEXT_COLOR)
+            btn.label.set_fontfamily("monospace")
+            btn.label.set_fontweight("bold")
+            btn.label.set_fontsize(8)
+
+        for ax_btn in (self.ax_btn_entity_add, self.ax_btn_entity_rem):
+            for spine in ax_btn.spines.values():
+                spine.set_color(PANEL_BORDER)
+
+        self.btn_entity_add.on_clicked(self._on_entity_add_clicked)
+        self.btn_entity_rem.on_clicked(self._on_entity_rem_clicked)
+
+        # [Link] button below add/remove
+        link_btn_y = entity_btn_y - btn_h - btn_gap
+        self.ax_btn_link = fig.add_axes(
+            [PANEL_LEFT, link_btn_y, PANEL_WIDTH, btn_h],
+            facecolor=BUTTON_BG,
+        )
+        self.btn_link = Button(self.ax_btn_link, "[Link]",
+                               color=BUTTON_BG, hovercolor=BUTTON_HOVER)
+        self.btn_link.label.set_color(TEXT_COLOR)
+        self.btn_link.label.set_fontfamily("monospace")
+        self.btn_link.label.set_fontweight("bold")
+        self.btn_link.label.set_fontsize(8)
+        for spine in self.ax_btn_link.spines.values():
+            spine.set_color(PANEL_BORDER)
+        self.btn_link.on_clicked(self._on_link_clicked)
+
+        # Pre-allocate entity label slots (no slider -- just text)
+        self._entity_count = 0
+        self._active_entity_idx = 0
+        self.entity_label_axes: List[plt.Axes] = []
+        self._entity_label_texts: List[plt.Text | None] = [None] * MAX_ENTITY_SLOTS
+        self._entity_swatch_patches: List[plt.Rectangle | None] = [None] * MAX_ENTITY_SLOTS
+
+        entity_slot_start_y = link_btn_y - 0.01
+        entity_label_h = 0.025
+        entity_slot_gap = 0.005
+
+        for i in range(MAX_ENTITY_SLOTS):
+            y_base = entity_slot_start_y - (i + 1) * (entity_label_h + entity_slot_gap)
+            ax_label = fig.add_axes(
+                [PANEL_LEFT, y_base, PANEL_WIDTH, entity_label_h],
+                facecolor=SLOT_BG,
+            )
+            ax_label.set_xticks([])
+            ax_label.set_yticks([])
+            for spine in ax_label.spines.values():
+                spine.set_edgecolor(PANEL_BORDER)
+            ax_label.set_visible(False)
+            self.entity_label_axes.append(ax_label)
+
+        # --- Worker section (below entities) ---
+        # Calculate worker section start: after max entity slots
+        worker_section_y = (entity_slot_start_y
+                            - MAX_ENTITY_SLOTS * (entity_label_h + entity_slot_gap)
+                            - 0.02)
+
+        # Worker title
         self.ax_panel = fig.add_axes(
-            [PANEL_LEFT, PANEL_BOTTOM + PANEL_HEIGHT - 0.06, PANEL_WIDTH, 0.06],
+            [PANEL_LEFT, worker_section_y - 0.04, PANEL_WIDTH, 0.04],
             facecolor=PANEL_BG,
         )
         self.ax_panel.set_xticks([])
@@ -61,18 +174,14 @@ class ControlPanel:
             fontweight="bold", fontfamily="monospace",
         )
 
-        # [+] and [-] button axes below title
-        btn_y = PANEL_BOTTOM + PANEL_HEIGHT - 0.11
-        btn_h = 0.04
-        btn_gap = 0.01
-        half_w = (PANEL_WIDTH - btn_gap) / 2
-
+        # [+] and [-] worker buttons
+        worker_btn_y = worker_section_y - 0.09
         self.ax_btn_add = fig.add_axes(
-            [PANEL_LEFT, btn_y, half_w, btn_h],
+            [PANEL_LEFT, worker_btn_y, half_w, btn_h],
             facecolor=BUTTON_BG,
         )
         self.ax_btn_rem = fig.add_axes(
-            [PANEL_LEFT + half_w + btn_gap, btn_y, half_w, btn_h],
+            [PANEL_LEFT + half_w + btn_gap, worker_btn_y, half_w, btn_h],
             facecolor=BUTTON_BG,
         )
 
@@ -81,27 +190,22 @@ class ControlPanel:
         self.btn_rem = Button(self.ax_btn_rem, "[-]", color=BUTTON_BG,
                               hovercolor=BUTTON_HOVER)
 
-        # Style button text
-        self.btn_add.label.set_color(TEXT_COLOR)
-        self.btn_add.label.set_fontfamily("monospace")
-        self.btn_add.label.set_fontweight("bold")
-        self.btn_rem.label.set_color(TEXT_COLOR)
-        self.btn_rem.label.set_fontfamily("monospace")
-        self.btn_rem.label.set_fontweight("bold")
+        for btn in (self.btn_add, self.btn_rem):
+            btn.label.set_color(TEXT_COLOR)
+            btn.label.set_fontfamily("monospace")
+            btn.label.set_fontweight("bold")
 
-        for spine in self.ax_btn_add.spines.values():
-            spine.set_color(PANEL_BORDER)
-        for spine in self.ax_btn_rem.spines.values():
-            spine.set_color(PANEL_BORDER)
+        for ax_btn in (self.ax_btn_add, self.ax_btn_rem):
+            for spine in ax_btn.spines.values():
+                spine.set_color(PANEL_BORDER)
 
-        # Wire button click handlers
         self.btn_add.on_clicked(self._on_add_clicked)
         self.btn_rem.on_clicked(self._on_rem_clicked)
 
         self._worker_count = 0
         self._active_idx = 0
 
-        # Pre-allocate 8 slot pairs: label axis + slider axis, all hidden
+        # Pre-allocate 8 worker slot pairs: label axis + slider axis, all hidden
         self.label_axes: List[plt.Axes] = []
         self.slot_axes: List[plt.Axes] = []
         self._sliders: List[Slider | None] = [None] * MAX_SLOTS
@@ -109,7 +213,7 @@ class ControlPanel:
         self._label_texts: List[plt.Text | None] = [None] * MAX_SLOTS
         self._swatch_patches: List[plt.Rectangle | None] = [None] * MAX_SLOTS
 
-        slot_start_y = btn_y - 0.02  # gap below buttons
+        slot_start_y = worker_btn_y - 0.02
         label_h = 0.02
         slider_h = 0.025
         slot_gap = 0.005
@@ -118,7 +222,6 @@ class ControlPanel:
             total_slot_h = label_h + slider_h
             y_base = slot_start_y - (i + 1) * (total_slot_h + slot_gap)
 
-            # Label axis (top part of slot)
             ax_label = fig.add_axes(
                 [PANEL_LEFT, y_base + slider_h, PANEL_WIDTH, label_h],
                 facecolor=SLOT_BG,
@@ -130,7 +233,6 @@ class ControlPanel:
             ax_label.set_visible(False)
             self.label_axes.append(ax_label)
 
-            # Slider axis (bottom part of slot)
             ax_slot = fig.add_axes(
                 [PANEL_LEFT, y_base, PANEL_WIDTH, slider_h],
                 facecolor=SLOT_BG,
@@ -144,12 +246,15 @@ class ControlPanel:
 
         # Collect all panel axes for event filtering
         self._all_axes = (
-            [self.ax_panel, self.ax_btn_add, self.ax_btn_rem]
+            [self.ax_entity_title, self.ax_btn_entity_add, self.ax_btn_entity_rem,
+             self.ax_btn_link]
+            + self.entity_label_axes
+            + [self.ax_panel, self.ax_btn_add, self.ax_btn_rem]
             + self.label_axes
             + self.slot_axes
         )
 
-        # Click-to-select: detect clicks on label axes
+        # Click-to-select: detect clicks on label axes (workers and entities)
         self._cid_label_click = fig.canvas.mpl_connect(
             "button_press_event", self._on_label_clicked
         )
@@ -160,13 +265,42 @@ class ControlPanel:
         return list(self._all_axes)
 
     def _on_label_clicked(self, event) -> None:
-        """Select worker when its label axis is clicked."""
-        if event.button != 1 or event.inaxes is None:
+        """Select worker or entity when its label axis is clicked.
+
+        Left-click selects; right-click on entity label cycles capacity.
+        """
+        if event.inaxes is None:
             return
+        # Check entity labels first
+        for i, ax in enumerate(self.entity_label_axes):
+            if event.inaxes is ax and i < self._entity_count:
+                if event.button == 3:
+                    self.callbacks.on_entity_capacity_cycle(i)
+                elif event.button == 1:
+                    self.callbacks.on_entity_select(i)
+                return
+        if event.button != 1:
+            return
+        # Then worker labels
         for i, ax in enumerate(self.label_axes):
             if event.inaxes is ax and i < self._worker_count:
                 self.callbacks.on_select(i)
                 return
+
+    def _on_link_clicked(self, event) -> None:
+        if self._entity_count < 2:
+            return
+        self.callbacks.on_entity_link()
+
+    def _on_entity_add_clicked(self, event) -> None:
+        if self._entity_count >= MAX_ENTITY_SLOTS:
+            return
+        self.callbacks.on_entity_add()
+
+    def _on_entity_rem_clicked(self, event) -> None:
+        if self._entity_count <= 0:
+            return
+        self.callbacks.on_entity_remove(self._active_entity_idx)
 
     def _on_add_clicked(self, event) -> None:
         if self._worker_count >= MAX_SLOTS:
@@ -184,7 +318,7 @@ class ControlPanel:
         self.title_text.set_text(f"Workers: {count}")
 
     def set_slot_visible(self, index: int, visible: bool) -> None:
-        """Show or hide a slot axis by index."""
+        """Show or hide a worker slot axis by index."""
         if 0 <= index < MAX_SLOTS:
             self.label_axes[index].set_visible(visible)
             self.slot_axes[index].set_visible(visible)
@@ -229,8 +363,38 @@ class ControlPanel:
                        fontweight=font_weight)
         self._label_texts[index] = txt
 
+    def _setup_entity_label(self, index: int, name: str, role: str,
+                            capacity: int, role_color: str,
+                            is_active: bool = False) -> None:
+        """Set up entity name, role, and capacity in an entity label axis."""
+        ax = self.entity_label_axes[index]
+        ax.clear()
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_facecolor(ACTIVE_BG if is_active else SLOT_BG)
+
+        border_color = ACCENT_COLOR if is_active else PANEL_BORDER
+        for spine in ax.spines.values():
+            spine.set_edgecolor(border_color)
+
+        swatch = Rectangle((0.02, 0.15), 0.06, 0.7,
+                            transform=ax.transAxes, facecolor=role_color,
+                            edgecolor="white", linewidth=0.5, clip_on=False)
+        ax.add_patch(swatch)
+        self._entity_swatch_patches[index] = swatch
+
+        text_color = TEXT_COLOR if is_active else DIM_TEXT
+        font_weight = "bold" if is_active else "normal"
+        cap_str = f" {capacity}" if capacity > 0 else ""
+        label = f"{name} {role}{cap_str}"
+        txt = ax.text(0.12, 0.5, label, transform=ax.transAxes,
+                       ha="left", va="center", fontsize=7,
+                       color=text_color, fontfamily="monospace",
+                       fontweight=font_weight)
+        self._entity_label_texts[index] = txt
+
     def _clear_all_slots(self) -> None:
-        """Remove all sliders and labels from slot axes."""
+        """Remove all sliders and labels from worker slot axes."""
         for i in range(MAX_SLOTS):
             if self._sliders[i] is not None:
                 self.slot_axes[i].clear()
@@ -242,8 +406,50 @@ class ControlPanel:
             self._label_texts[i] = None
             self._swatch_patches[i] = None
 
+    def refresh_entities(self, entities: list, active_entity_idx: int,
+                         role_map: dict[str, str]) -> None:
+        """Update entity panel slots.
+
+        Args:
+            entities: list of Entity objects.
+            active_entity_idx: index of the currently selected entity.
+            role_map: dict mapping entity name to role string ("SRC", "INT", "DST", "---").
+        """
+        entity_count = len(entities)
+        self._entity_count = entity_count
+        self._active_entity_idx = active_entity_idx
+
+        self.entity_title_text.set_text(f"Workstations: {entity_count}")
+
+        for i in range(MAX_ENTITY_SLOTS):
+            visible = i < entity_count
+            self.entity_label_axes[i].set_visible(visible)
+
+            if not visible:
+                continue
+
+            entity = entities[i]
+            role = role_map.get(entity.name, "---")
+            role_color = ROLE_COLORS.get(role, ROLE_COLORS["---"])
+            self._setup_entity_label(
+                i, entity.name, role, entity.capacity, role_color,
+                is_active=(i == active_entity_idx),
+            )
+
+        # Update button appearance
+        dim_color = "#555555"
+        if entity_count >= MAX_ENTITY_SLOTS:
+            self.btn_entity_add.label.set_color(dim_color)
+        else:
+            self.btn_entity_add.label.set_color(TEXT_COLOR)
+
+        if entity_count <= 0:
+            self.btn_entity_rem.label.set_color(dim_color)
+        else:
+            self.btn_entity_rem.label.set_color(TEXT_COLOR)
+
     def refresh(self, workers: list, active_idx: int) -> None:
-        """Update panel state to match current workers.
+        """Update worker panel state to match current workers.
 
         Args:
             workers: list of worker dicts with keys 'robot' (RobotConfig) and 'color'.
@@ -254,10 +460,8 @@ class ControlPanel:
         self._worker_count = worker_count
         self._active_idx = active_idx
 
-        # Update count label
         self.title_text.set_text(f"Workers: {worker_count}")
 
-        # Rebuild all sliders when worker count changes (indices shift on remove)
         if count_changed:
             self._clear_all_slots()
 
@@ -273,13 +477,10 @@ class ControlPanel:
             robot = w["robot"]
             color = w["color"]
 
-            # Set up label with name + color swatch + active highlight
             self._setup_label(i, robot.name, color, is_active=(i == active_idx))
 
-            # Create or update slider
             existing = self._sliders[i]
             if existing is not None:
-                # Update value without triggering callback
                 existing.eventson = False
                 existing.set_val(robot.speed)
                 existing.eventson = True
@@ -296,7 +497,6 @@ class ControlPanel:
                 self._sliders[i] = slider
                 self._slider_cids[i] = cid
 
-        # Update button enabled/disabled appearance
         dim_color = "#555555"
         if worker_count >= MAX_SLOTS:
             self.btn_add.label.set_color(dim_color)

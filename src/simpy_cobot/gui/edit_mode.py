@@ -1,4 +1,4 @@
-"""Interactive waypoint editor with multi-robot support."""
+"""Interactive waypoint editor with multi-robot and entity support."""
 from __future__ import annotations
 
 import copy
@@ -7,12 +7,16 @@ import math
 
 import matplotlib.pyplot as plt
 
-from ..models import ScenarioConfig, RobotConfig, Task, distance
+from ..models import Entity, Pipeline, ScenarioConfig, RobotConfig, Task, _aabb_overlaps, distance
 from . import ROBOT_COLORS
+from .control_panel import CAPACITY_PRESETS
+from .floor import derive_role_map
+
+MAX_ENTITY_SLOTS = 4
 
 
 class EditMode:
-    """Multi-robot waypoint editor.
+    """Multi-robot waypoint editor with entity management.
 
     Controls:
     - Click: add waypoint to active robot's route
@@ -20,6 +24,7 @@ class EditMode:
     - Right-click: remove nearest waypoint
     - 1-9: select active robot
     - W + click: add new worker
+    - E + click: add new entity (workstation)
     - Enter: run simulation
     - S: save config
     """
@@ -33,14 +38,20 @@ class EditMode:
         self.speed = speed
         self.on_run_callback = on_run_callback
         self.panel = panel
-        # Axes that belong to the panel — clicks here must not trigger floor actions
+        # Axes that belong to the panel -- clicks here must not trigger floor actions
         self._panel_axes = set(panel.axes) if panel else set()
+
+        # Entity state (separate from workers)
+        self.entities: list[Entity] = list(cfg.entities)
+        self.pipelines: list[Pipeline] = list(cfg.pipelines)
+        self.active_entity_idx = 0
+        self._adding_entity = False
+        self._entity_counter = len(self.entities)
 
         # Per-robot state: list of dicts with keys: robot, task, waypoints, color
         self.workers = []
         entity_by_name = {e.name: e for e in cfg.entities}
         for i, robot in enumerate(cfg.robots):
-            # Find this robot's task
             task = next((t for t in cfg.tasks if t.robot == robot.name), None)
             self.workers.append({
                 "robot": robot,
@@ -66,7 +77,7 @@ class EditMode:
         )
         self.help_text = ax.text(
             0.5, 0.95,
-            f"EDIT: Click=waypoint | Right-click=remove | W=add worker | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save\n"
             f"Workers: {worker_names}",
             transform=ax.transAxes, ha="center", fontsize=8,
             color="#f39c12", fontfamily="monospace",
@@ -89,7 +100,231 @@ class EditMode:
         self._cid_key = fig.canvas.mpl_connect("key_press_event", self._on_key)
 
         self._refresh_panel()
+        self._refresh_entity_panel()
         self._update_all_paths()
+
+    # --- Entity helpers ---
+
+    def _get_role_map(self) -> dict[str, str]:
+        """Derive role map from current entities and pipelines."""
+        return derive_role_map(self.entities, self.pipelines)
+
+    def _entity_in_pipeline(self, entity_name: str) -> bool:
+        """Check if an entity is referenced by any pipeline."""
+        for pipeline in self.pipelines:
+            if entity_name in pipeline.stages:
+                return True
+        return False
+
+    def _add_entity_at(self, x: float, y: float) -> None:
+        """Add a new entity at the clicked position with defaults."""
+        if len(self.entities) >= MAX_ENTITY_SLOTS:
+            return
+
+        new_w, new_h = 2.0, 1.0
+
+        # Floor boundary check
+        hw, hh = new_w / 2, new_h / 2
+        if not (hw <= x <= self.cfg.floor_width - hw
+                and hh <= y <= self.cfg.floor_height - hh):
+            self.total_text.set_text("Cannot place entity outside floor bounds")
+            self.fig.canvas.draw_idle()
+            return
+
+        # Overlap check against existing entities
+        for existing in self.entities:
+            if existing.width > 0 and existing.height > 0:
+                if _aabb_overlaps(
+                    x, y, new_w, new_h,
+                    existing.position[0], existing.position[1],
+                    existing.width, existing.height,
+                ):
+                    self.total_text.set_text(
+                        f"Cannot place: overlaps '{existing.name}'"
+                    )
+                    self.fig.canvas.draw_idle()
+                    return
+
+        self._entity_counter += 1
+        name = f"station_{self._entity_counter}"
+        entity = Entity(
+            name=name, type="shelf",
+            position=(round(x, 2), round(y, 2)),
+            capacity=10, width=2.0, height=1.0,
+        )
+        self.entities.append(entity)
+        self.active_entity_idx = len(self.entities) - 1
+
+        # Draw on floor
+        role_map = self._get_role_map()
+        from .floor import _ROLE_COLORS
+        role = role_map.get(name, "---")
+        color = _ROLE_COLORS.get(role, _ROLE_COLORS["---"])
+        w, h = entity.width, entity.height
+        self.ax.add_patch(plt.Rectangle(
+            (x - w / 2, y - h / 2), w, h,
+            facecolor=color, edgecolor="white", linewidth=1.5, alpha=0.9, zorder=2,
+        ))
+        self.ax.text(x, y + h / 2 + 0.3, name, ha="center", va="bottom",
+                     fontsize=9, color="#cccccc", fontweight="bold", zorder=3)
+
+        self._refresh_entity_panel()
+        self.fig.canvas.draw_idle()
+
+    def _add_entity_default(self) -> None:
+        """Enter entity placement mode -- called by panel [+Entity] button."""
+        if len(self.entities) >= MAX_ENTITY_SLOTS:
+            return
+        self._adding_entity = True
+        self.help_text.set_text("Click on floor to place new workstation...")
+        self.fig.canvas.draw_idle()
+
+    def _remove_entity(self, idx: int) -> None:
+        """Remove entity at index if not referenced by a pipeline."""
+        if idx < 0 or idx >= len(self.entities):
+            return
+        entity = self.entities[idx]
+        if self._entity_in_pipeline(entity.name):
+            self.total_text.set_text(
+                f"Cannot remove '{entity.name}': referenced by pipeline"
+            )
+            self.fig.canvas.draw_idle()
+            return
+
+        self.entities.pop(idx)
+        self.active_entity_idx = min(self.active_entity_idx, max(0, len(self.entities) - 1))
+
+        # Redraw floor to reflect removal
+        self._redraw_floor()
+        self._refresh_entity_panel()
+        self.fig.canvas.draw_idle()
+
+    def _cycle_entity_capacity(self, idx: int) -> None:
+        """Cycle entity capacity through presets [0, 5, 10, 20, 50]."""
+        if idx < 0 or idx >= len(self.entities):
+            return
+        entity = self.entities[idx]
+        try:
+            current_idx = CAPACITY_PRESETS.index(entity.capacity)
+            next_idx = (current_idx + 1) % len(CAPACITY_PRESETS)
+        except ValueError:
+            next_idx = 0
+        entity.capacity = CAPACITY_PRESETS[next_idx]
+        self._refresh_entity_panel()
+        self.fig.canvas.draw_idle()
+
+    def _link_entities(self) -> None:
+        """Create a pipeline from entities sorted by x-position (left to right)."""
+        if len(self.entities) < 2:
+            return
+        sorted_entities = sorted(self.entities, key=lambda e: e.position[0])
+        stages = [e.name for e in sorted_entities]
+
+        # Remove existing auto_pipeline if present
+        self.pipelines = [p for p in self.pipelines if p.name != "auto_pipeline"]
+        self.pipelines.append(Pipeline(name="auto_pipeline", stages=stages))
+
+        # Generate tasks: round-robin assign robots to each consecutive stage pair
+        # Remove old auto_pipeline tasks from workers
+        for w in self.workers:
+            if w["task"] and w["task"].pipeline == "auto_pipeline":
+                w["task"] = None
+
+        # Determine count from first stage entity capacity (or 10 as fallback)
+        count = sorted_entities[0].capacity if sorted_entities[0].capacity > 0 else 10
+
+        entity_by_name = {e.name: e for e in self.entities}
+        robot_idx = 0
+        for i in range(len(stages) - 1):
+            src_name = stages[i]
+            dst_name = stages[i + 1]
+            # Round-robin: assign to next available worker
+            if self.workers:
+                w = self.workers[robot_idx % len(self.workers)]
+                task = Task(
+                    "move_components", src_name, dst_name, count,
+                    w["robot"].name, pipeline="auto_pipeline", stage_index=i,
+                )
+                w["task"] = task
+                w["src"] = entity_by_name.get(src_name)
+                w["dst"] = entity_by_name.get(dst_name)
+                robot_idx += 1
+
+        self.total_text.set_text(f"Pipeline 'auto_pipeline' created: {' -> '.join(stages)}")
+        self._redraw_floor()
+        self._refresh_entity_panel()
+        self._update_all_paths()
+        self.fig.canvas.draw_idle()
+
+    def _on_entity_select(self, idx: int) -> None:
+        """Handle entity selection from panel click."""
+        if 0 <= idx < len(self.entities):
+            self.active_entity_idx = idx
+            self._refresh_entity_panel()
+            self._redraw_floor()
+            self.fig.canvas.draw_idle()
+
+    def _refresh_entity_panel(self) -> None:
+        """Update entity section of panel."""
+        if self.panel:
+            role_map = self._get_role_map()
+            self.panel.refresh_entities(
+                self.entities, self.active_entity_idx, role_map,
+            )
+
+    def _redraw_floor(self) -> None:
+        """Redraw the floor with current entities, pipelines, and workers."""
+        # Build a temporary config reflecting current state for floor drawing
+        temp_cfg = copy.copy(self.cfg)
+        temp_cfg.entities = list(self.entities)
+        temp_cfg.robots = [w["robot"] for w in self.workers]
+        temp_cfg.pipelines = list(self.pipelines)
+
+        self.ax.clear()
+        self.ax.set_facecolor("#16213e")
+        from .floor import draw_floor
+        draw_floor(self.ax, temp_cfg, pipelines=self.pipelines)
+
+        # Highlight selected entity
+        if self.entities and 0 <= self.active_entity_idx < len(self.entities):
+            sel = self.entities[self.active_entity_idx]
+            sx, sy = sel.position
+            sw = sel.width if sel.width > 0 else 2.0
+            sh = sel.height if sel.height > 0 else 1.2
+            self.ax.add_patch(plt.Rectangle(
+                (sx - sw / 2 - 0.15, sy - sh / 2 - 0.15),
+                sw + 0.3, sh + 0.3,
+                fill=False, edgecolor="#f39c12", linewidth=2,
+                linestyle="--", alpha=0.8, zorder=3,
+            ))
+
+        # Re-create path lines and text elements
+        self.path_lines.clear()
+        for w in self.workers:
+            line, = self.ax.plot([], [], "o--", color=w["color"], linewidth=2,
+                                 markersize=10, markeredgecolor="white",
+                                 markeredgewidth=1.5, alpha=0.8, zorder=4)
+            self.path_lines.append(line)
+
+        self.total_text = self.ax.text(0.5, 0.02, "", transform=self.ax.transAxes,
+                                        ha="center", fontsize=10, color="#ecf0f1",
+                                        fontfamily="monospace")
+        worker_names = "  ".join(
+            f"{'>' if i == self.active_idx else ' '}[{i+1}]{w['robot'].name}"
+            for i, w in enumerate(self.workers)
+        )
+        self.help_text = self.ax.text(
+            0.5, 0.95,
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save\n"
+            f"Workers: {worker_names}",
+            transform=self.ax.transAxes, ha="center", fontsize=8,
+            color="#f39c12", fontfamily="monospace",
+            bbox=dict(boxstyle="round,pad=0.3", facecolor="#1a1a2e", edgecolor="#f39c12", alpha=0.9),
+        )
+        self.dist_texts.clear()
+        self._update_all_paths()
+
+    # --- Worker helpers (existing) ---
 
     def _find_nearest_wp(self, x, y):
         w = self.workers[self.active_idx]
@@ -100,6 +335,12 @@ class EditMode:
 
     def _on_press(self, event):
         if event.inaxes != self.ax or event.xdata is None:
+            return
+
+        if self._adding_entity:
+            self._add_entity_at(event.xdata, event.ydata)
+            self._adding_entity = False
+            self._update_help()
             return
 
         if self._adding_worker:
@@ -160,7 +401,17 @@ class EditMode:
             self._save_config()
         elif event.key in ("w", "W"):
             self._adding_worker = True
+            self._adding_entity = False
             self.help_text.set_text("Click on floor to place new worker...")
+            self.fig.canvas.draw_idle()
+        elif event.key in ("e", "E"):
+            if len(self.entities) >= MAX_ENTITY_SLOTS:
+                self.total_text.set_text("Max 4 entities reached")
+                self.fig.canvas.draw_idle()
+                return
+            self._adding_entity = True
+            self._adding_worker = False
+            self.help_text.set_text("Click on floor to place new workstation...")
             self.fig.canvas.draw_idle()
         elif event.key and event.key.isdigit():
             idx = int(event.key) - 1
@@ -178,7 +429,6 @@ class EditMode:
         name = f"robot_{idx + 1}"
         color = ROBOT_COLORS[idx % len(ROBOT_COLORS)]
 
-        # Use same source/dest as first worker, split components
         ref = self.workers[0] if self.workers else None
         src = ref["src"] if ref else None
         dst = ref["dst"] if ref else None
@@ -186,7 +436,6 @@ class EditMode:
         robot = RobotConfig(name=name, speed=1.0, pick_time=2.0, place_time=2.0,
                             start_position=(x, y), width=0.5, height=0.5)
 
-        # Split work: redistribute counts evenly
         if src and dst:
             total_count = sum(
                 w["task"].count for w in self.workers if w["task"] and w["task"].source == src.name
@@ -216,7 +465,6 @@ class EditMode:
             "dst": dst,
         })
 
-        # Draw start position
         rw = robot.width if robot.width > 0 else 0.6
         rh = robot.height if robot.height > 0 else 0.6
         self.ax.add_patch(plt.Rectangle((x - rw/2, y - rh/2), rw, rh,
@@ -235,7 +483,7 @@ class EditMode:
         self.fig.canvas.draw_idle()
 
     def _add_worker_default(self):
-        """Add a worker at floor center with offset — called by panel [+] button."""
+        """Add a worker at floor center with offset -- called by panel [+] button."""
         if len(self.workers) >= 8:
             return
         cx = self.cfg.floor_width / 2
@@ -248,23 +496,18 @@ class EditMode:
         if len(self.workers) <= 1:
             return
 
-        # Cancel any in-flight drag
         self._dragging = None
 
         idx = self.active_idx
         w = self.workers[idx]
 
-        # Clean up path line artist for this worker
         self.path_lines[idx].remove()
         self.path_lines.pop(idx)
 
-        # Remove the worker
         self.workers.pop(idx)
 
-        # Clamp active_idx
         self.active_idx = min(self.active_idx, len(self.workers) - 1)
 
-        # Redistribute task counts across remaining workers
         src_name = w["src"].name if w["src"] else None
         if src_name:
             relevant = [rw for rw in self.workers if rw["task"] and rw["task"].source == src_name]
@@ -301,7 +544,7 @@ class EditMode:
             self.fig.canvas.draw_idle()
 
     def _refresh_panel(self):
-        """Update panel to reflect current worker state."""
+        """Update worker panel to reflect current worker state."""
         if self.panel:
             self.panel.refresh(self.workers, self.active_idx)
 
@@ -311,7 +554,7 @@ class EditMode:
             for i, w in enumerate(self.workers)
         )
         self.help_text.set_text(
-            f"EDIT: Click=waypoint | Right-click=remove | W=add worker | 1-9=select | Enter=Run | S=Save\n"
+            f"EDIT: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save\n"
             f"Workers: {worker_names}"
         )
 
@@ -375,12 +618,37 @@ class EditMode:
                       "count": t.count, "robot": t.robot}
                 if w["waypoints"]:
                     td["waypoints"] = [[round(x, 2), round(y, 2)] for x, y in w["waypoints"]]
+                if t.pipeline:
+                    td["pipeline"] = t.pipeline
+                    td["stage_index"] = t.stage_index
                 tasks.append(td)
+
+        # Serialize entities
+        entities_data = []
+        for entity in self.entities:
+            entities_data.append({
+                "name": entity.name,
+                "type": entity.type,
+                "position": [round(entity.position[0], 2), round(entity.position[1], 2)],
+                "capacity": entity.capacity,
+                "width": entity.width,
+                "height": entity.height,
+            })
+
+        # Serialize pipelines
+        pipelines_data = []
+        for pipeline in self.pipelines:
+            pipelines_data.append({
+                "name": pipeline.name,
+                "stages": list(pipeline.stages),
+            })
 
         with open(self.config_path) as f:
             data = json.load(f)
         data["robots"] = robots
         data["tasks"] = tasks
+        data["entities"] = entities_data
+        data["pipelines"] = pipelines_data
         with open(self.config_path, "w") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
@@ -394,12 +662,15 @@ class EditMode:
         self.fig.canvas.draw_idle()
 
         cfg = copy.deepcopy(self.cfg)
+        cfg.entities = list(self.entities)
         cfg.robots = [w["robot"] for w in self.workers]
         cfg.tasks = [
             Task(w["task"].type, w["task"].source, w["task"].destination,
-                 w["task"].count, w["task"].robot, list(w["waypoints"]))
+                 w["task"].count, w["task"].robot, list(w["waypoints"]),
+                 w["task"].pipeline, w["task"].stage_index)
             for w in self.workers if w["task"]
         ]
+        cfg.pipelines = list(self.pipelines)
 
         for line in self.path_lines:
             line.set_data([], [])

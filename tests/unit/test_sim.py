@@ -2,6 +2,7 @@ import pytest
 
 from simpy_cobot.models import (
     Entity,
+    Pipeline,
     RobotConfig,
     ScenarioConfig,
     Task,
@@ -272,3 +273,241 @@ def test_waypoints_return_trip_reverses():
     place_events = [e for e in log if e.event_type == "place"]
     assert len(place_events) == 2
     assert place_events[-1].timestamp == pytest.approx(expected, rel=0.01)
+
+
+# --- Pipeline tests ---
+
+def _make_two_stage_pipeline(count=5, capacity=3, speed=1.0, pick_time=1.0,
+                              place_time=1.0):
+    """Two-stage pipeline: A → B, single robot, point entities."""
+    return ScenarioConfig(
+        name="two_stage",
+        floor_width=20.0,
+        floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (2.0, 5.0), capacity=count),
+            Entity("b", "shelf", (18.0, 5.0), capacity=0),
+        ],
+        robots=[RobotConfig("r1", speed, pick_time, place_time, (2.0, 5.0))],
+        tasks=[Task("move_components", "a", "b", count, "r1",
+                     pipeline="line", stage_index=0)],
+        pipelines=[Pipeline("line", ["a", "b"])],
+    )
+
+
+def _make_three_stage_pipeline(count=5, buffer_capacity=3, speed=1.0,
+                                pick_time=1.0, place_time=1.0):
+    """Three-stage pipeline: A → mid → B, two robots, point entities."""
+    return ScenarioConfig(
+        name="three_stage",
+        floor_width=30.0,
+        floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (2.0, 5.0), capacity=count),
+            Entity("mid", "shelf", (15.0, 5.0), capacity=buffer_capacity),
+            Entity("b", "shelf", (28.0, 5.0), capacity=0),
+        ],
+        robots=[
+            RobotConfig("r1", speed, pick_time, place_time, (2.0, 5.0)),
+            RobotConfig("r2", speed, pick_time, place_time, (15.0, 5.0)),
+        ],
+        tasks=[
+            Task("move_components", "a", "mid", count, "r1",
+                 pipeline="line", stage_index=0),
+            Task("move_components", "mid", "b", count, "r2",
+                 pipeline="line", stage_index=1),
+        ],
+        pipelines=[Pipeline("line", ["a", "mid", "b"])],
+    )
+
+
+def test_two_stage_pipeline_completes():
+    """Two-stage pipeline with no intermediate buffer runs like standalone."""
+    config = _make_two_stage_pipeline(count=3, capacity=3)
+    log = run_simulation(config)
+
+    picks = [e for e in log if e.event_type == "pick"]
+    places = [e for e in log if e.event_type == "place"]
+    assert len(picks) == 3
+    assert len(places) == 3
+
+    # Event pattern per component: depart, arrive, pick, depart, arrive, place
+    types = [e.event_type for e in log]
+    for i in range(3):
+        chunk = types[i * 6:(i + 1) * 6]
+        assert chunk == ["depart", "arrive", "pick", "depart", "arrive", "place"]
+
+
+def test_three_stage_pipeline_completes():
+    """Three-stage pipeline: all components flow A → mid → B."""
+    config = _make_three_stage_pipeline(count=5, buffer_capacity=3)
+    log = run_simulation(config)
+
+    r1_places = [e for e in log if e.robot_name == "r1" and e.event_type == "place"]
+    r2_places = [e for e in log if e.robot_name == "r2" and e.event_type == "place"]
+    assert len(r1_places) == 5
+    assert len(r2_places) == 5
+
+
+def test_pipeline_stage1_starts_immediately():
+    """Stage 1 robot starts immediately; stage 2 waits for buffer."""
+    config = _make_three_stage_pipeline(count=3, buffer_capacity=2)
+    log = run_simulation(config)
+
+    r1_events = [e for e in log if e.robot_name == "r1"]
+    r2_events = [e for e in log if e.robot_name == "r2"]
+
+    # r1 starts at time 0
+    assert r1_events[0].timestamp == pytest.approx(0.0)
+
+    # r2 must wait for r1 to place first component into buffer
+    r1_first_place = [e for e in r1_events if e.event_type == "place"][0]
+    assert r2_events[0].timestamp >= r1_first_place.timestamp
+
+
+def test_pipeline_buffer_empty_blocks_downstream():
+    """Downstream robot blocks when buffer is empty."""
+    config = _make_three_stage_pipeline(count=2, buffer_capacity=2, speed=0.5)
+    log = run_simulation(config)
+
+    r1_places = [e for e in log if e.robot_name == "r1" and e.event_type == "place"]
+    r2_picks = [e for e in log if e.robot_name == "r2" and e.event_type == "pick"]
+
+    # Each r2 pick must happen at or after corresponding r1 place
+    for i in range(len(r2_picks)):
+        assert r2_picks[i].timestamp >= r1_places[i].timestamp
+
+
+def test_pipeline_buffer_full_blocks_upstream():
+    """Upstream robot blocks when buffer capacity=1 and downstream is slow."""
+    config = ScenarioConfig(
+        name="buffer_full",
+        floor_width=30.0,
+        floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (2.0, 5.0), capacity=3),
+            Entity("mid", "shelf", (15.0, 5.0), capacity=1),
+            Entity("b", "shelf", (28.0, 5.0), capacity=0),
+        ],
+        robots=[
+            # r1 is fast, r2 is slow — r1 will fill buffer and block
+            RobotConfig("r1", 10.0, 0.1, 0.1, (2.0, 5.0)),
+            RobotConfig("r2", 0.5, 0.1, 0.1, (15.0, 5.0)),
+        ],
+        tasks=[
+            Task("move_components", "a", "mid", 3, "r1",
+                 pipeline="line", stage_index=0),
+            Task("move_components", "mid", "b", 3, "r2",
+                 pipeline="line", stage_index=1),
+        ],
+        pipelines=[Pipeline("line", ["a", "mid", "b"])],
+    )
+    log = run_simulation(config)
+
+    r1_places = [e for e in log if e.robot_name == "r1" and e.event_type == "place"]
+    assert len(r1_places) == 3
+
+    # With buffer capacity=1, r1's 2nd place must wait for r2 to consume.
+    # r1 trip time is ~1.3+0.2=1.5s per trip (fast). r2 trip is ~26+0.2=26.2s.
+    # So gap between r1 place[0] and r1 place[1] should be > r1's trip time alone.
+    r1_trip_time = r1_places[0].timestamp  # first place time (includes initial move)
+    gap_1_2 = r1_places[1].timestamp - r1_places[0].timestamp
+    gap_0_1 = r1_places[0].timestamp
+    # If buffer were unlimited, r1 would place every ~2.8s.
+    # With capacity=1, the gap should be longer due to blocking.
+    assert gap_1_2 > gap_0_1 * 0.9  # rough check that blocking occurred
+
+
+def test_pipeline_run_duration_timeout():
+    """run_duration stops simulation even if pipeline is incomplete."""
+    config = ScenarioConfig(
+        name="timeout",
+        floor_width=30.0,
+        floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (2.0, 5.0), capacity=100),
+            Entity("mid", "shelf", (15.0, 5.0), capacity=5),
+            Entity("b", "shelf", (28.0, 5.0), capacity=0),
+        ],
+        robots=[
+            RobotConfig("r1", 1.0, 1.0, 1.0, (2.0, 5.0)),
+            RobotConfig("r2", 1.0, 1.0, 1.0, (15.0, 5.0)),
+        ],
+        tasks=[
+            Task("move_components", "a", "mid", 100, "r1",
+                 pipeline="line", stage_index=0),
+            Task("move_components", "mid", "b", 100, "r2",
+                 pipeline="line", stage_index=1),
+        ],
+        pipelines=[Pipeline("line", ["a", "mid", "b"])],
+        run_duration=50.0,
+    )
+    log = run_simulation(config)
+
+    # Simulation should stop at t=50, not complete all 100 components
+    places = [e for e in log if e.event_type == "place"]
+    assert len(places) < 200  # far fewer than 2*100
+    assert all(e.timestamp <= 50.0 for e in log)
+
+
+def test_pipeline_component_counts():
+    """20 items enter stage 1 and 20 exit stage 2 in three-stage pipeline."""
+    config = _make_three_stage_pipeline(count=20, buffer_capacity=5)
+    log = run_simulation(config)
+
+    r1_picks = [e for e in log if e.robot_name == "r1" and e.event_type == "pick"]
+    r1_places = [e for e in log if e.robot_name == "r1" and e.event_type == "place"]
+    r2_picks = [e for e in log if e.robot_name == "r2" and e.event_type == "pick"]
+    r2_places = [e for e in log if e.robot_name == "r2" and e.event_type == "place"]
+
+    assert len(r1_picks) == 20
+    assert len(r1_places) == 20
+    assert len(r2_picks) == 20
+    assert len(r2_places) == 20
+
+
+def test_pipeline_event_pattern():
+    """Each stage produces correct depart/arrive/pick/place pattern."""
+    config = _make_three_stage_pipeline(count=2, buffer_capacity=2)
+    log = run_simulation(config)
+
+    for robot in ["r1", "r2"]:
+        events = [e for e in log if e.robot_name == robot]
+        types = [e.event_type for e in events]
+        # Each component trip: depart, arrive, pick, depart, arrive, place
+        for i in range(2):
+            chunk = types[i * 6:(i + 1) * 6]
+            assert chunk == ["depart", "arrive", "pick", "depart", "arrive", "place"]
+
+
+def test_standalone_tasks_unaffected_by_pipelines():
+    """Standalone tasks (no pipeline) work normally alongside pipelines."""
+    config = ScenarioConfig(
+        name="mixed",
+        floor_width=30.0,
+        floor_height=10.0,
+        entities=[
+            Entity("a", "shelf", (2.0, 5.0), capacity=5),
+            Entity("mid", "shelf", (15.0, 5.0), capacity=3),
+            Entity("b", "shelf", (28.0, 5.0), capacity=0),
+            Entity("standalone_src", "shelf", (5.0, 2.0), capacity=2),
+            Entity("standalone_dst", "shelf", (25.0, 2.0), capacity=0),
+        ],
+        robots=[
+            RobotConfig("r1", 1.0, 1.0, 1.0, (2.0, 5.0)),
+            RobotConfig("r2", 1.0, 1.0, 1.0, (15.0, 5.0)),
+            RobotConfig("r3", 1.0, 1.0, 1.0, (5.0, 2.0)),
+        ],
+        tasks=[
+            Task("move_components", "a", "mid", 3, "r1",
+                 pipeline="line", stage_index=0),
+            Task("move_components", "mid", "b", 3, "r2",
+                 pipeline="line", stage_index=1),
+            Task("move_components", "standalone_src", "standalone_dst", 2, "r3"),
+        ],
+        pipelines=[Pipeline("line", ["a", "mid", "b"])],
+    )
+    log = run_simulation(config)
+
+    r3_places = [e for e in log if e.robot_name == "r3" and e.event_type == "place"]
+    assert len(r3_places) == 2

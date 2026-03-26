@@ -173,6 +173,12 @@ class RobotConfig:
 
 
 @dataclass
+class Pipeline:
+    name: str
+    stages: list[str]  # ordered entity names: [A, B, C]
+
+
+@dataclass
 class Task:
     type: str
     source: str
@@ -180,7 +186,8 @@ class Task:
     count: int
     robot: str
     waypoints: list[Position] = field(default_factory=list)
-    # Extension point: return_waypoints for asymmetric routes (not implemented yet)
+    pipeline: str = ""
+    stage_index: int = 0
 
     def __post_init__(self) -> None:
         if self.count < 0:
@@ -197,6 +204,7 @@ class ScenarioConfig:
     tasks: list[Task]
     seed: int = 42
     run_duration: float | None = None
+    pipelines: list[Pipeline] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         entity_names = {e.name for e in self.entities}
@@ -273,13 +281,114 @@ class ScenarioConfig:
                             f"(size {tr.width}x{tr.height}) exceeds floor bounds"
                         )
 
+        # Determine intermediate entities (middle stages of pipelines)
+        intermediate_entities: set[str] = set()
+        for pipeline in self.pipelines:
+            for stage_name in pipeline.stages[1:-1]:
+                intermediate_entities.add(stage_name)
+
         entity_by_name = {e.name: e for e in self.entities}
         for source_name, total_count in source_demand.items():
+            if source_name in intermediate_entities:
+                continue
             cap = entity_by_name[source_name].capacity
             if total_count > cap:
                 raise ValueError(
                     f"Tasks demand {total_count} components from '{source_name}' "
                     f"but it has capacity {cap}"
+                )
+
+        self._validate_pipelines(entity_names, entity_by_name)
+
+    def _validate_pipelines(
+        self,
+        entity_names: set[str],
+        entity_by_name: dict[str, Entity],
+    ) -> None:
+        seen_entities: set[str] = set()
+
+        for pipeline in self.pipelines:
+            # Rule 4: >= 2 stages
+            if len(pipeline.stages) < 2:
+                raise ValueError(
+                    f"Pipeline '{pipeline.name}' must have >= 2 stages, "
+                    f"got {len(pipeline.stages)}"
+                )
+
+            # Rule 1: stages reference existing entities
+            for stage_name in pipeline.stages:
+                if stage_name not in entity_names:
+                    raise ValueError(
+                        f"Pipeline '{pipeline.name}' references nonexistent "
+                        f"entity '{stage_name}'"
+                    )
+
+            # Rule 2: no duplicate within same pipeline
+            stage_set = set(pipeline.stages)
+            if len(stage_set) != len(pipeline.stages):
+                raise ValueError(
+                    f"Pipeline '{pipeline.name}' contains duplicate entities"
+                )
+
+            # Rule 3: entity in at most one pipeline
+            overlap = stage_set & seen_entities
+            if overlap:
+                raise ValueError(
+                    f"Entity '{next(iter(overlap))}' appears in multiple pipelines"
+                )
+            seen_entities |= stage_set
+
+            # Rule 8: intermediate entities must have capacity > 0
+            for stage_name in pipeline.stages[1:-1]:
+                if entity_by_name[stage_name].capacity <= 0:
+                    raise ValueError(
+                        f"Intermediate entity '{stage_name}' in pipeline "
+                        f"'{pipeline.name}' must have capacity > 0"
+                    )
+
+            # Collect tasks assigned to this pipeline
+            pipeline_tasks = [t for t in self.tasks if t.pipeline == pipeline.name]
+
+            # Build tasks per stage pair
+            stage_pair_counts: dict[int, int] = {}
+            for i in range(len(pipeline.stages) - 1):
+                stage_pair_counts[i] = 0
+
+            for task in pipeline_tasks:
+                idx = task.stage_index
+
+                # Rule 6: source/dest must match pipeline stages
+                if idx < 0 or idx >= len(pipeline.stages) - 1:
+                    raise ValueError(
+                        f"Task (source='{task.source}', dest='{task.destination}') "
+                        f"has stage_index {idx} out of range for pipeline "
+                        f"'{pipeline.name}' with {len(pipeline.stages)} stages"
+                    )
+                expected_src = pipeline.stages[idx]
+                expected_dst = pipeline.stages[idx + 1]
+                if task.source != expected_src or task.destination != expected_dst:
+                    raise ValueError(
+                        f"Task source/destination ('{task.source}'->'{task.destination}') "
+                        f"does not match pipeline '{pipeline.name}' stage_index {idx} "
+                        f"(expected '{expected_src}'->'{expected_dst}')"
+                    )
+
+                stage_pair_counts[idx] += task.count
+
+            # Rule 5: every consecutive pair needs >= 1 task
+            for i in range(len(pipeline.stages) - 1):
+                if stage_pair_counts[i] == 0:
+                    raise ValueError(
+                        f"Pipeline '{pipeline.name}' has no tasks for stage pair "
+                        f"'{pipeline.stages[i]}'->'{pipeline.stages[i + 1]}'"
+                    )
+
+            # Rule 7: counts must match across all stage pairs
+            counts = list(stage_pair_counts.values())
+            if len(set(counts)) > 1:
+                raise ValueError(
+                    f"Pipeline '{pipeline.name}' has mismatched counts across "
+                    f"stage pairs: {dict(enumerate(counts))}"
                 )
 
 
@@ -327,6 +436,15 @@ def _parse_task(data: dict[str, Any]) -> Task:
         count=data["count"],
         robot=data["robot"],
         waypoints=waypoints,
+        pipeline=data.get("pipeline", ""),
+        stage_index=data.get("stage_index", 0),
+    )
+
+
+def _parse_pipeline(data: dict[str, Any]) -> Pipeline:
+    return Pipeline(
+        name=data["name"],
+        stages=data["stages"],
     )
 
 
@@ -343,4 +461,5 @@ def load_config(path: str) -> ScenarioConfig:
         tasks=[_parse_task(t) for t in data["tasks"]],
         seed=data.get("seed", 42),
         run_duration=data.get("run_duration"),
+        pipelines=[_parse_pipeline(p) for p in data.get("pipelines", [])],
     )

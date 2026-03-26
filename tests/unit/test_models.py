@@ -8,6 +8,7 @@ import pytest
 from simpy_cobot.models import (
     Entity,
     Event,
+    Pipeline,
     RobotConfig,
     ScenarioConfig,
     Task,
@@ -421,5 +422,196 @@ def test_waypoints_default_empty():
         config = load_config(path)
         # no tasks, but verify parser doesn't crash without waypoints field
         assert len(config.tasks) == 0
+    finally:
+        os.unlink(path)
+
+
+# --- Pipeline validation ---
+
+def _make_pipeline_config(**overrides):
+    """Helper for pipeline validation tests: 3-stage pipeline by default."""
+    defaults = dict(
+        name="test",
+        floor_width=30.0,
+        floor_height=10.0,
+        entities=[
+            Entity("src", "shelf", (3.0, 5.0), capacity=20, width=2.0, height=1.0),
+            Entity("mid", "shelf", (15.0, 5.0), capacity=5, width=2.0, height=1.0),
+            Entity("dst", "shelf", (27.0, 5.0), capacity=0, width=2.0, height=1.0),
+        ],
+        robots=[
+            RobotConfig("r1", 1.0, 1.0, 1.0, (8.0, 3.0), width=0.5, height=0.5),
+            RobotConfig("r2", 1.0, 1.0, 1.0, (20.0, 3.0), width=0.5, height=0.5),
+        ],
+        tasks=[
+            Task("move_components", "src", "mid", 10, "r1", pipeline="line", stage_index=0),
+            Task("move_components", "mid", "dst", 10, "r2", pipeline="line", stage_index=1),
+        ],
+        pipelines=[Pipeline("line", ["src", "mid", "dst"])],
+    )
+    defaults.update(overrides)
+    return ScenarioConfig(**defaults)
+
+
+def test_pipeline_valid_three_stage():
+    config = _make_pipeline_config()
+    assert len(config.pipelines) == 1
+    assert config.pipelines[0].stages == ["src", "mid", "dst"]
+
+
+def test_pipeline_nonexistent_entity():
+    with pytest.raises(ValueError, match="nonexistent entity 'ghost'"):
+        _make_pipeline_config(
+            pipelines=[Pipeline("line", ["src", "ghost", "dst"])],
+            tasks=[],
+        )
+
+
+def test_pipeline_fewer_than_two_stages():
+    with pytest.raises(ValueError, match="must have >= 2 stages"):
+        _make_pipeline_config(
+            pipelines=[Pipeline("line", ["src"])],
+            tasks=[],
+        )
+
+
+def test_pipeline_duplicate_entity():
+    with pytest.raises(ValueError, match="duplicate entities"):
+        _make_pipeline_config(
+            pipelines=[Pipeline("line", ["src", "mid", "src"])],
+        )
+
+
+def test_entity_in_two_pipelines():
+    with pytest.raises(ValueError, match="appears in multiple pipelines"):
+        _make_pipeline_config(
+            entities=[
+                Entity("a", "shelf", (3.0, 5.0), capacity=20, width=2.0, height=1.0),
+                Entity("b", "shelf", (10.0, 5.0), capacity=5, width=2.0, height=1.0),
+                Entity("c", "shelf", (17.0, 5.0), capacity=0, width=2.0, height=1.0),
+                Entity("d", "shelf", (24.0, 5.0), capacity=0, width=2.0, height=1.0),
+            ],
+            pipelines=[
+                Pipeline("p1", ["a", "b"]),
+                Pipeline("p2", ["b", "c"]),
+            ],
+            tasks=[
+                Task("move_components", "a", "b", 5, "r1", pipeline="p1", stage_index=0),
+                Task("move_components", "b", "c", 5, "r2", pipeline="p2", stage_index=0),
+            ],
+        )
+
+
+def test_pipeline_missing_task_for_stage_pair():
+    with pytest.raises(ValueError, match="no tasks for stage pair"):
+        _make_pipeline_config(
+            tasks=[
+                Task("move_components", "src", "mid", 10, "r1", pipeline="line", stage_index=0),
+                # missing stage_index=1 task for mid->dst
+            ],
+        )
+
+
+def test_pipeline_task_source_dest_mismatch():
+    with pytest.raises(ValueError, match="does not match pipeline"):
+        _make_pipeline_config(
+            tasks=[
+                Task("move_components", "src", "mid", 10, "r1", pipeline="line", stage_index=0),
+                Task("move_components", "src", "dst", 10, "r2", pipeline="line", stage_index=1),
+            ],
+        )
+
+
+def test_pipeline_mismatched_counts():
+    with pytest.raises(ValueError, match="mismatched counts"):
+        _make_pipeline_config(
+            tasks=[
+                Task("move_components", "src", "mid", 10, "r1", pipeline="line", stage_index=0),
+                Task("move_components", "mid", "dst", 5, "r2", pipeline="line", stage_index=1),
+            ],
+        )
+
+
+def test_pipeline_intermediate_zero_capacity():
+    with pytest.raises(ValueError, match="must have capacity > 0"):
+        _make_pipeline_config(
+            entities=[
+                Entity("src", "shelf", (3.0, 5.0), capacity=20, width=2.0, height=1.0),
+                Entity("mid", "shelf", (15.0, 5.0), capacity=0, width=2.0, height=1.0),
+                Entity("dst", "shelf", (27.0, 5.0), capacity=0, width=2.0, height=1.0),
+            ],
+        )
+
+
+def test_standalone_tasks_unaffected_by_pipeline():
+    """Standalone tasks (no pipeline field) work alongside pipelines."""
+    config = _make_pipeline_config(
+        entities=[
+            Entity("src", "shelf", (3.0, 5.0), capacity=20, width=2.0, height=1.0),
+            Entity("mid", "shelf", (15.0, 5.0), capacity=5, width=2.0, height=1.0),
+            Entity("dst", "shelf", (27.0, 5.0), capacity=0, width=2.0, height=1.0),
+            Entity("standalone_src", "shelf", (3.0, 8.0), capacity=5, width=2.0, height=1.0),
+            Entity("standalone_dst", "shelf", (27.0, 8.0), capacity=0, width=2.0, height=1.0),
+        ],
+        tasks=[
+            Task("move_components", "src", "mid", 10, "r1", pipeline="line", stage_index=0),
+            Task("move_components", "mid", "dst", 10, "r2", pipeline="line", stage_index=1),
+            Task("move_components", "standalone_src", "standalone_dst", 5, "r1"),
+        ],
+    )
+    assert len(config.tasks) == 3
+
+
+def test_pipeline_intermediate_exempt_from_source_demand():
+    """Intermediate entities in a pipeline are exempt from source capacity check.
+
+    mid has capacity=5 but 10 components flow through it -- this is valid because
+    capacity is buffer size, not total stock.
+    """
+    config = _make_pipeline_config()
+    # mid capacity=5 but 10 items flow through -- should not raise
+    assert config.pipelines[0].stages[1] == "mid"
+
+
+def test_load_config_three_stage():
+    config = load_config("configs/three_stage.json")
+    assert config.name == "three_stage_line"
+    assert len(config.pipelines) == 1
+    assert config.pipelines[0].name == "main_line"
+    assert config.pipelines[0].stages == ["raw_materials", "assembly", "packaging"]
+    assert config.tasks[0].pipeline == "main_line"
+    assert config.tasks[0].stage_index == 0
+    assert config.tasks[1].stage_index == 1
+
+
+def test_load_config_existing_configs_no_pipelines():
+    """Existing configs without pipelines load with empty pipeline list."""
+    for name in ["two_shelves", "two_shelves_closer", "fast_robot", "two_robots"]:
+        config = load_config(f"configs/{name}.json")
+        assert config.pipelines == []
+        assert config.tasks[0].pipeline == ""
+
+
+def test_pipeline_parsed_from_json():
+    data = {
+        "name": "test", "floor_width": 30.0, "floor_height": 10.0,
+        "entities": [
+            {"name": "a", "type": "shelf", "position": [3.0, 5.0], "capacity": 10, "width": 2.0, "height": 1.0},
+            {"name": "b", "type": "shelf", "position": [27.0, 5.0], "capacity": 0, "width": 2.0, "height": 1.0},
+        ],
+        "robots": [{"name": "r1", "speed": 1.0, "pick_time": 0, "place_time": 0, "start_position": [15.0, 5.0]}],
+        "tasks": [
+            {"type": "move_components", "source": "a", "destination": "b",
+             "count": 10, "robot": "r1", "pipeline": "p1", "stage_index": 0}
+        ],
+        "pipelines": [{"name": "p1", "stages": ["a", "b"]}],
+    }
+    path = _write_json(data)
+    try:
+        config = load_config(path)
+        assert len(config.pipelines) == 1
+        assert config.pipelines[0].name == "p1"
+        assert config.tasks[0].pipeline == "p1"
+        assert config.tasks[0].stage_index == 0
     finally:
         os.unlink(path)

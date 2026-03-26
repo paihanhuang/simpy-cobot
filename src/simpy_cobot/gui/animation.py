@@ -83,6 +83,10 @@ def play_animation(fig, ax, cfg: ScenarioConfig, total_text, help_text,
     info_parts = [f"Time: {metrics.total_time:.0f}", f"Throughput: {metrics.throughput:.4f}"]
     for rname, rm in metrics.robot_metrics.items():
         info_parts.append(f"{rname}: util={rm.utilization:.0%}")
+    for pname, pm in metrics.pipeline_metrics.items():
+        info_parts.append(f"{pname}: bottleneck={pm.bottleneck_stage}")
+        for sname, stp in zip(pm.stage_names, pm.stage_throughputs):
+            info_parts.append(f"{sname}={stp:.4f}")
     total_text.set_text("  |  ".join(info_parts))
     help_text.set_text("PLAYING — Press Q to quit")
 

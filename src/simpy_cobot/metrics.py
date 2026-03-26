@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .models import EventLog, ScenarioConfig
+from .models import EventLog, Pipeline, ScenarioConfig
 
 
 @dataclass
@@ -18,11 +18,66 @@ class RobotMetrics:
 
 
 @dataclass
+class PipelineMetrics:
+    total_throughput: float = 0.0
+    stage_throughputs: list[float] = field(default_factory=list)
+    bottleneck_stage: str = ""
+    stage_names: list[str] = field(default_factory=list)
+
+
+@dataclass
 class ScenarioMetrics:
     total_time: float = 0.0
     throughput: float = 0.0
     components_moved: int = 0
     robot_metrics: dict[str, RobotMetrics] = field(default_factory=dict)
+    pipeline_metrics: dict[str, PipelineMetrics] = field(default_factory=dict)
+
+
+def _compute_pipeline_metrics(
+    log: EventLog, config: ScenarioConfig, total_time: float,
+) -> dict[str, PipelineMetrics]:
+    """Compute per-stage throughput and bottleneck for each pipeline."""
+    if not config.pipelines or total_time <= 0:
+        return {}
+
+    # Count place events by destination entity
+    place_counts: dict[str, int] = {}
+    for event in log:
+        if event.event_type == "place":
+            place_counts[event.entity_name] = place_counts.get(event.entity_name, 0) + 1
+
+    result: dict[str, PipelineMetrics] = {}
+    for pipeline in config.pipelines:
+        stage_names: list[str] = []
+        stage_throughputs: list[float] = []
+
+        for i in range(len(pipeline.stages) - 1):
+            src = pipeline.stages[i]
+            dst = pipeline.stages[i + 1]
+            pair_name = f"{src}->{dst}"
+            stage_names.append(pair_name)
+
+            placed = place_counts.get(dst, 0)
+            stage_throughputs.append(placed / total_time)
+
+        # End-to-end throughput = throughput of last stage (items reaching final dest)
+        end_throughput = stage_throughputs[-1] if stage_throughputs else 0.0
+
+        # Bottleneck = stage with lowest throughput
+        bottleneck = ""
+        if stage_throughputs:
+            min_idx = stage_throughputs.index(min(stage_throughputs))
+            bottleneck = stage_names[min_idx]
+
+        result[pipeline.name] = PipelineMetrics(
+            total_throughput=end_throughput,
+            stage_throughputs=stage_throughputs,
+            bottleneck_stage=bottleneck,
+            stage_names=stage_names,
+        )
+
+    return result
 
 
 def compute_metrics(log: EventLog, config: ScenarioConfig) -> ScenarioMetrics:
@@ -85,11 +140,14 @@ def compute_metrics(log: EventLog, config: ScenarioConfig) -> ScenarioMetrics:
 
     throughput = components_moved / total_time if total_time > 0 else 0.0
 
+    pipeline_metrics = _compute_pipeline_metrics(log, config, total_time)
+
     return ScenarioMetrics(
         total_time=total_time,
         throughput=throughput,
         components_moved=components_moved,
         robot_metrics=robot_metrics,
+        pipeline_metrics=pipeline_metrics,
     )
 
 
@@ -114,6 +172,17 @@ def format_report(metrics: ScenarioMetrics) -> str:
             f"  Avg Trip Time:    {rm.avg_trip_time:.2f}",
             "",
         ])
+
+    for pname, pm in metrics.pipeline_metrics.items():
+        lines.extend([
+            f"--- Pipeline: {pname} ---",
+            f"  End-to-End Throughput: {pm.total_throughput:.4f} components/time",
+            f"  Bottleneck Stage:     {pm.bottleneck_stage}",
+        ])
+        for sname, stp in zip(pm.stage_names, pm.stage_throughputs):
+            lines.append(f"  {sname}: {stp:.4f} components/time")
+        lines.append("")
+
     return "\n".join(lines)
 
 

@@ -1,4 +1,4 @@
-"""Interactive simulation GUI — thin launcher."""
+"""Interactive simulation GUI -- thin launcher."""
 
 import sys
 import matplotlib
@@ -24,12 +24,17 @@ def launch(config_path, speed_multiplier=10.0):
     ax.set_facecolor("#16213e")
     draw_floor(ax, cfg)
 
-    # Control panel on the right ~20% — callbacks wired after EditMode creation
+    # Control panel on the right ~20% -- callbacks wired after EditMode creation
     panel_callbacks = PanelCallbacks(
         on_add=lambda: None,
         on_remove=lambda idx: None,
         on_speed_change=lambda idx, val: None,
         on_select=lambda idx: None,
+        on_entity_add=lambda: None,
+        on_entity_remove=lambda idx: None,
+        on_entity_select=lambda idx: None,
+        on_entity_capacity_cycle=lambda idx: None,
+        on_entity_link=lambda: None,
     )
     panel = ControlPanel(fig, panel_callbacks)
 
@@ -45,6 +50,11 @@ def launch(config_path, speed_multiplier=10.0):
     panel.callbacks.on_remove = lambda idx: edit_mode._remove_active_worker()
     panel.callbacks.on_speed_change = edit_mode._on_speed_change
     panel.callbacks.on_select = edit_mode._on_select
+    panel.callbacks.on_entity_add = edit_mode._add_entity_default
+    panel.callbacks.on_entity_remove = edit_mode._remove_entity
+    panel.callbacks.on_entity_select = edit_mode._on_entity_select
+    panel.callbacks.on_entity_capacity_cycle = edit_mode._cycle_entity_capacity
+    panel.callbacks.on_entity_link = edit_mode._link_entities
     plt.show()
 
 
@@ -52,5 +62,5 @@ if __name__ == "__main__":
     config_path = sys.argv[1] if len(sys.argv) > 1 else "configs/two_shelves_closer.json"
     speed = float(sys.argv[2]) if len(sys.argv) > 2 else 10.0
     print(f"Interactive editor: {config_path}")
-    print("Controls: Click=waypoint | Right-click=remove | W=add worker | 1-9=select | Enter=Run | S=Save | Q=Quit")
+    print("Controls: Click=waypoint | Right-click=remove | W=worker | E=entity | 1-9=select | Enter=Run | S=Save | Q=Quit")
     launch(config_path, speed_multiplier=speed)
