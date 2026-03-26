@@ -8,6 +8,11 @@
 .claude/agent-memory/
 .claude/worktrees/
 
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+
 # OS
 .DS_Store
 Thumbs.db
